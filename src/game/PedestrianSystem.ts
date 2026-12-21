@@ -873,15 +873,15 @@ export class PedestrianSystem {
         Math.abs(dz) > 0.2;
 
       if (nearCrosswalkOrCrossStreet && headingIntoRoad) {
-        const laneZ = a.group.position.z < 29 ? 26.2 : 31.8;
-        const laneBlocked = obstacles.some(
+        // Check BOTH lanes across the crosswalk so nobody steps out while a car occupies or nears either lane
+        const anyLaneBlocked = obstacles.some(
           (o) =>
-            Math.abs(o.x - a.group.position.x) < o.halfX + 4.8 &&
-            Math.abs(o.z - laneZ) < o.halfZ + 2.1
+            Math.abs(o.x - a.group.position.x) < o.halfX + 6.4 &&
+            Math.abs(o.z - 29) < 6.4
         );
         const greenToEnter = signalState === 'ped_green';
 
-        if (!greenToEnter || laneBlocked) {
+        if (!greenToEnter || anyLaneBlocked) {
           // Wait politely on the curb facing the road, glancing left and right
           const faceYaw = a.group.position.z < 29 ? 0 : Math.PI;
           let yawDiff = faceYaw - a.group.rotation.y;
@@ -932,8 +932,45 @@ export class PedestrianSystem {
       const hustle = insideRoad && signalState !== 'ped_green' ? 1.5 : 1.0;
       const moveSpeed = a.speed * hustle;
       const step = Math.min(dist, moveSpeed * dt);
-      a.group.position.x += (dx / dist) * step;
-      a.group.position.z += (dz / dist) * step;
+      const nextX = a.group.position.x + (dx / dist) * step;
+      const nextZ = a.group.position.z + (dz / dist) * step;
+
+      // 3. Forward look-ahead obstacle avoidance: NEVER walk blindly into a car or van!
+      let blockedAhead = false;
+      for (let i = 0; i < obstacles.length; i++) {
+        const o = obstacles[i];
+        const safeX = o.halfX + 0.92;
+        const safeZ = o.halfZ + 0.92;
+        const insideNext = Math.abs(nextX - o.x) < safeX && Math.abs(nextZ - o.z) < safeZ;
+        if (insideNext) {
+          const curDist = Math.hypot(a.group.position.x - o.x, a.group.position.z - o.z);
+          const nextDist = Math.hypot(nextX - o.x, nextZ - o.z);
+          if (nextDist <= curDist) {
+            blockedAhead = true;
+            break;
+          }
+        }
+      }
+
+      if (blockedAhead) {
+        a.leftLeg.rotation.x = THREE.MathUtils.damp(a.leftLeg.rotation.x, 0, 10, dt);
+        a.rightLeg.rotation.x = THREE.MathUtils.damp(a.rightLeg.rotation.x, 0, 10, dt);
+        a.leftShin.rotation.x = THREE.MathUtils.damp(a.leftShin.rotation.x, 0, 10, dt);
+        a.rightShin.rotation.x = THREE.MathUtils.damp(a.rightShin.rotation.x, 0, 10, dt);
+        a.leftArm.rotation.x = THREE.MathUtils.damp(a.leftArm.rotation.x, 0, 9, dt);
+        a.rightArm.rotation.x = THREE.MathUtils.damp(
+          a.rightArm.rotation.x,
+          a.holdsCoffee ? -0.35 : a.holdsBagRight ? 0.08 : 0,
+          9,
+          dt
+        );
+        a.bodyRoot.position.y = THREE.MathUtils.damp(a.bodyRoot.position.y, 0.82, 9, dt);
+        a.head.rotation.y = Math.sin(elapsed * 2.4 + a.phase) * 0.45;
+        return;
+      }
+
+      a.group.position.x = nextX;
+      a.group.position.z = nextZ;
       const yaw = Math.atan2(dx, dz);
       let diff = yaw - a.group.rotation.y;
       while (diff > Math.PI) diff -= Math.PI * 2;

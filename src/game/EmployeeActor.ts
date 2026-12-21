@@ -11,6 +11,13 @@ export interface CarObstacle {
   liftHeight: number;
 }
 
+export interface PostObstacle {
+  x: number;
+  z: number;
+  halfX: number;
+  halfZ: number;
+}
+
 const LOOK_CONFIGS: Record<
   string,
   { skin: number; skinHex: string; hair: number; hairHex: string; eyeHex: string; stubble: boolean; beard: boolean; glasses: boolean; safetyStripe: string; smile: number }
@@ -132,6 +139,10 @@ export class EmployeeActor {
 
   private walkPhase = 0;
   private workPhase = 0;
+  private velX = 0;
+  private velZ = 0;
+  private wasWalking = false;
+  private walkBlend = 0;
   private currentAction = 'Свободен';
   private currentPhase: EmployeeStatusSnapshot['phase'] = 'idle';
 
@@ -568,10 +579,10 @@ export class EmployeeActor {
     capPatch.position.set(0, 0.095, -0.158);
     this.headGroup.add(capPatch);
 
-    // Compact floating status badge (NO "ИИ ·" prefix, proper 3D depthTest so badges don't bleed through!)
+    // Clean floating first name only (no bulky box, dot, progress bar, or status line)
     this.labelCanvas = document.createElement('canvas');
-    this.labelCanvas.width = 512;
-    this.labelCanvas.height = 132;
+    this.labelCanvas.width = 320;
+    this.labelCanvas.height = 84;
     const ctx = this.labelCanvas.getContext('2d')!;
     this.labelCtx = ctx;
     this.labelTex = new THREE.CanvasTexture(this.labelCanvas);
@@ -584,70 +595,40 @@ export class EmployeeActor {
         depthWrite: false,
       })
     );
-    this.labelSprite.position.set(0, 2.24, 0);
-    this.labelSprite.scale.set(1.46, 0.38, 1);
+    this.labelSprite.position.set(0, 2.15, 0);
+    this.labelSprite.scale.set(1.08, 0.28, 1);
     this.group.add(this.labelSprite);
 
-    this.drawLabel(shortName, 'Свободен · ждёт заказ', 0, false);
+    this.drawLabel(shortName);
   }
 
-  private drawLabel(shortName: string, action: string, progress: number, active: boolean) {
-    const pct = Math.round(progress);
-    const key = `${shortName}|${action}|${pct}|${active ? 1 : 0}`;
-    if (key === this.lastLabelKey) return;
-    this.lastLabelKey = key;
+  private drawLabel(shortName: string) {
+    if (shortName === this.lastLabelKey) return;
+    this.lastLabelKey = shortName;
 
     const ctx = this.labelCtx;
     const w = this.labelCanvas.width;
     const h = this.labelCanvas.height;
     ctx.clearRect(0, 0, w, h);
 
-    // Crisp rounded dark pill badge
-    ctx.fillStyle = 'rgba(13, 18, 28, 0.90)';
-    ctx.strokeStyle = active ? this.suitColor : 'rgba(148, 163, 184, 0.45)';
-    ctx.lineWidth = 4;
-    ctx.beginPath();
-    ctx.roundRect(10, 10, w - 20, h - 20, 20);
-    ctx.fill();
-    ctx.stroke();
-
-    // Accent dot + Name ONLY (no "ИИ" prefix)
-    ctx.fillStyle = this.suitColor;
-    ctx.beginPath();
-    ctx.arc(40, 44, 10, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.fillStyle = '#f8fafc';
-    ctx.font = 'bold 34px system-ui, sans-serif';
+    ctx.font = 'bold 46px system-ui, -apple-system, sans-serif';
+    ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.textAlign = 'left';
-    ctx.fillText(shortName, 64, 44);
+    ctx.lineJoin = 'round';
+    ctx.miterLimit = 2;
 
-    if (active) {
-      ctx.fillStyle = '#facc15';
-      ctx.font = 'bold 28px monospace';
-      ctx.textAlign = 'right';
-      ctx.fillText(`${pct}%`, w - 30, 44);
-      ctx.textAlign = 'left';
-    }
+    // Soft dark shadow + thin crisp outline for readability against any bright wall or lamp
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.65)';
+    ctx.shadowBlur = 10;
+    ctx.shadowOffsetY = 2;
+    ctx.strokeStyle = 'rgba(10, 14, 24, 0.88)';
+    ctx.lineWidth = 8;
+    ctx.strokeText(shortName, w / 2, h / 2 + 2);
 
-    // Action line
-    ctx.fillStyle = active ? '#cbd5e1' : '#94a3b8';
-    ctx.font = '23px system-ui, sans-serif';
-    ctx.fillText(action.slice(0, 30), 28, active ? 78 : 84);
-
-    if (active) {
-      ctx.fillStyle = 'rgba(255,255,255,0.16)';
-      ctx.beginPath();
-      ctx.roundRect(28, 96, w - 56, 10, 5);
-      ctx.fill();
-
-      const fillW = Math.max(8, ((w - 56) * Math.min(100, Math.max(0, progress))) / 100);
-      ctx.fillStyle = '#22c55e';
-      ctx.beginPath();
-      ctx.roundRect(28, 96, fillW, 10, 5);
-      ctx.fill();
-    }
+    ctx.shadowBlur = 0;
+    ctx.shadowOffsetY = 0;
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillText(shortName, w / 2, h / 2 + 2);
 
     this.labelTex.needsUpdate = true;
   }
@@ -673,7 +654,8 @@ export class EmployeeActor {
     bayCenter: { x: number; z: number } | null,
     homePos: { x: number; z: number },
     carObstacles: CarObstacle[] = [],
-    targetCarFootprint: { halfX: number; halfZ: number } | null = null
+    targetCarFootprint: { halfX: number; halfZ: number } | null = null,
+    liftPosts: PostObstacle[] = []
   ): { desiredLiftHeight: number | null; desiredHoodOpen: boolean | null } {
     this.group.visible = emp.hired;
     if (!emp.hired) return { desiredLiftHeight: null, desiredHoodOpen: null };
@@ -737,7 +719,7 @@ export class EmployeeActor {
         } else if (ot === 'door_replace' || ot === 'rust_weld') {
           this.currentAction = ot === 'rust_weld' ? 'Сварка порогов и снятие двери' : 'Откручивание петель двери';
           targetX = bayCenter.x - sideStand;
-          targetZ = bayCenter.z + 0.1;
+          targetZ = bayCenter.z + 0.85;
           desiredLiftHeight = 0;
           desiredHoodOpen = false;
           activeTool = 'wrench';
@@ -809,7 +791,7 @@ export class EmployeeActor {
         } else if (ot === 'door_replace') {
           this.currentAction = 'Навеска и затяжка новой двери';
           targetX = bayCenter.x - sideStand;
-          targetZ = bayCenter.z + 0.15;
+          targetZ = bayCenter.z + 0.85;
           desiredLiftHeight = 0;
           desiredHoodOpen = false;
           activeTool = 'wrench';
@@ -878,6 +860,7 @@ export class EmployeeActor {
         );
         if (ownCar && ownCar.liftHeight < 1.35) {
           targetX = bayCenter.x + (targetX >= bayCenter.x ? sideStand : -sideStand);
+          targetZ = bayCenter.z + 0.95;
         }
       }
     } else {
@@ -885,11 +868,34 @@ export class EmployeeActor {
       this.currentAction = 'Свободен · ждёт заказ';
     }
 
+    // Ensure the raw target point NEVER sits inside any hydraulic lift column (prevents wall push-out jitter!)
+    const postMargin = 0.24;
+    for (let pi = 0; pi < liftPosts.length; pi++) {
+      const post = liftPosts[pi];
+      const hx = post.halfX + postMargin;
+      const hz = post.halfZ + postMargin;
+      const rx = targetX - post.x;
+      const rz = targetZ - post.z;
+      const px = hx - Math.abs(rx);
+      const pz = hz - Math.abs(rz);
+      if (px > 0 && pz > 0) {
+        if (pz < px) {
+          targetZ = post.z + (rz >= 0 ? hz : -hz);
+        } else {
+          targetX = post.x + (rx >= 0 ? hx : -hx);
+        }
+      }
+    }
+
     const dx = targetX - this.group.position.x;
     const dz = targetZ - this.group.position.z;
     const dist = Math.hypot(dx, dz);
-    const arriveDist = active ? 0.2 : 0.34;
-    const isWalking = dist > arriveDist;
+
+    // Hysteresis prevents rapid walk <-> idle twitching when nudged slightly near target
+    const startWalkDist = active ? 0.36 : 0.48;
+    const stopWalkDist = active ? 0.14 : 0.24;
+    const isWalking = this.wasWalking ? dist > stopWalkDist : dist > startWalkDist;
+    this.wasWalking = isWalking;
 
     const showTool = (t: typeof activeTool, workingSparks: boolean, spraying: boolean) => {
       this.wrenchGroup.visible = t === 'wrench';
@@ -900,133 +906,204 @@ export class EmployeeActor {
       this.sprayMist.visible = t === 'spray' && spraying;
     };
 
-    if (isWalking) {
+    // Build smooth desired velocity with soft obstacle steering around cars & lift columns
+    let desiredVx = 0;
+    let desiredVz = 0;
+    if (isWalking && dist > 0.001) {
       if (active) this.currentPhase = 'walking';
-      const maxStep = Math.min(dist, 2.55 * dt);
-      let vx = dx / dist;
-      let vz = dz / dist;
+      const cruiseSpeed = 2.35;
+      const slowFactor = THREE.MathUtils.clamp(dist / 0.72, 0.25, 1);
+      desiredVx = (dx / dist) * cruiseSpeed * slowFactor;
+      desiredVz = (dz / dist) * cruiseSpeed * slowFactor;
 
-      // Steer smoothly around any low car obstructing the direct walking path
-      const nextX = this.group.position.x + vx * maxStep;
-      const nextZ = this.group.position.z + vz * maxStep;
+      const px = this.group.position.x;
+      const pz = this.group.position.z;
+      const lookAhead = 0.68;
+      let steerX = 0;
+      let steerZ = 0;
+
+      // Soft repulsion around low cars
       for (let i = 0; i < carObstacles.length; i++) {
         const obs = carObstacles[i];
         if (obs.liftHeight >= 1.35) continue;
-        if (Math.abs(nextX - obs.x) < obs.halfX && Math.abs(nextZ - obs.z) < obs.halfZ) {
-          // Choose the shortest corridor side (front/back in Z or left/right in X) to walk around!
-          const curRelX = this.group.position.x - obs.x;
-          const curRelZ = this.group.position.z - obs.z;
-          const penX = obs.halfX - Math.abs(curRelX);
-          const penZ = obs.halfZ - Math.abs(curRelZ);
+        const padX = obs.halfX + 0.34;
+        const padZ = obs.halfZ + 0.34;
+        const relX = px - obs.x;
+        const relZ = pz - obs.z;
+        const futureX = relX + (dx / dist) * lookAhead;
+        const futureZ = relZ + (dz / dist) * lookAhead;
+        if (Math.abs(futureX) < padX && Math.abs(futureZ) < padZ) {
+          const penX = padX - Math.abs(relX);
+          const penZ = padZ - Math.abs(relZ);
           if (penX < penZ) {
-            // Slide along front/back in Z around the nose or rear bumper
-            const detourZ = targetZ >= obs.z ? 1 : -1;
-            const outX = curRelX >= 0 ? 1 : -1;
-            vx = outX * 0.45;
-            vz = detourZ * 0.9;
+            steerX += (relX >= 0 ? 1 : -1) * 1.8;
+            steerZ += (targetZ >= obs.z ? 1 : -1) * 2.1;
           } else {
-            // Slide along left/right in X past the side doors
-            const detourX = targetX >= obs.x ? 1 : -1;
-            const outZ = curRelZ >= 0 ? 1 : -1;
-            vx = detourX * 0.9;
-            vz = outZ * 0.45;
+            steerX += (targetX >= obs.x ? 1 : -1) * 2.1;
+            steerZ += (relZ >= 0 ? 1 : -1) * 1.8;
           }
-          const vLen = Math.hypot(vx, vz) || 1;
-          vx /= vLen;
-          vz /= vLen;
-          break;
         }
       }
 
-      this.group.position.x += vx * maxStep;
-      this.group.position.z += vz * maxStep;
-      const moveYaw = Math.atan2(-vx, -vz);
-      this.group.rotation.y = this.dampAngle(this.group.rotation.y, moveYaw, 8, dt);
+      // Soft repulsion around hydraulic lift columns
+      for (let i = 0; i < liftPosts.length; i++) {
+        const post = liftPosts[i];
+        const padX = post.halfX + 0.32;
+        const padZ = post.halfZ + 0.32;
+        const relX = px - post.x;
+        const relZ = pz - post.z;
+        const futureX = relX + (dx / dist) * 0.55;
+        const futureZ = relZ + (dz / dist) * 0.55;
+        if (Math.abs(futureX) < padX && Math.abs(futureZ) < padZ) {
+          const outX = relX >= 0 ? 1 : -1;
+          const outZ = relZ >= 0 ? 1 : -1;
+          const penX = padX - Math.abs(relX);
+          const penZ = padZ - Math.abs(relZ);
+          if (penX < penZ) {
+            steerX += outX * 2.4;
+            steerZ += (targetZ >= post.z ? 1 : -1) * 1.4;
+          } else {
+            steerX += (targetX >= post.x ? 1 : -1) * 1.4;
+            steerZ += outZ * 2.4;
+          }
+        }
+      }
 
-      this.walkPhase += dt * 9.5;
-      const swing = Math.sin(this.walkPhase) * 0.52;
-      this.leftLegPivot.rotation.x = swing;
-      this.rightLegPivot.rotation.x = -swing;
-      this.leftArmPivot.rotation.x = -swing * 0.55;
-      this.rightArmPivot.rotation.x = swing * 0.55;
-      this.leftForearmPivot.rotation.x = 0.25;
-      this.rightForearmPivot.rotation.x = 0.25;
-      this.bodyRoot.position.y = 0.8 + Math.abs(Math.sin(this.walkPhase)) * 0.035;
-      this.bodyRoot.rotation.x = THREE.MathUtils.damp(this.bodyRoot.rotation.x, 0, 8, dt);
-      this.headGroup.rotation.x = 0;
-      showTool(active ? activeTool : 'none', false, false);
+      if (steerX !== 0 || steerZ !== 0) {
+        const combinedX = desiredVx + steerX;
+        const combinedZ = desiredVz + steerZ;
+        const len = Math.hypot(combinedX, combinedZ) || 1;
+        const targetSpd = cruiseSpeed * Math.max(0.45, slowFactor);
+        desiredVx = (combinedX / len) * targetSpd;
+        desiredVz = (combinedZ / len) * targetSpd;
+      }
+    }
+
+    // Critically smooth velocity & position integration (eliminates snapping & jitter)
+    const velLambda = isWalking ? 6.8 : 9.5;
+    this.velX = THREE.MathUtils.damp(this.velX, desiredVx, velLambda, dt);
+    this.velZ = THREE.MathUtils.damp(this.velZ, desiredVz, velLambda, dt);
+    const speed = Math.hypot(this.velX, this.velZ);
+    if (speed > 0.01) {
+      this.group.position.x += this.velX * dt;
+      this.group.position.z += this.velZ * dt;
+    }
+
+    // Smooth blend factor between locomotion and stationary work/idle pose
+    this.walkBlend = THREE.MathUtils.damp(
+      this.walkBlend,
+      isWalking && speed > 0.12 ? THREE.MathUtils.clamp(speed / 2.0, 0.25, 1) : 0,
+      7.5,
+      dt
+    );
+
+    // Smooth facing angle
+    if (isWalking && speed > 0.18) {
+      const moveYaw = Math.atan2(-this.velX, -this.velZ);
+      this.group.rotation.y = this.dampAngle(this.group.rotation.y, moveYaw, 6.5, dt);
     } else {
       const fdx = lookX - this.group.position.x;
       const fdz = lookZ - this.group.position.z;
       const faceYaw = Math.atan2(-fdx, -fdz);
-      this.group.rotation.y = this.dampAngle(this.group.rotation.y, faceYaw, 7, dt);
+      this.group.rotation.y = this.dampAngle(this.group.rotation.y, faceYaw, 5.5, dt);
+    }
 
+    // Compute target limb pose (blended smoothly every frame—no instant snaps!)
+    let targetLLeg = 0;
+    let targetRLeg = 0;
+    let targetLArm = 0.06;
+    let targetRArm = 0.06;
+    let targetRArmZ = 0;
+    let targetLFore = 0.14;
+    let targetRFore = 0.14;
+    let targetBodyY = 0.8;
+    let targetBodyX = 0;
+    let targetHeadX = 0;
+    let targetHeadY = 0;
+    let toolToShow: typeof activeTool = 'none';
+    let showSparks = false;
+    let showSpray = false;
+
+    if (isWalking || this.walkBlend > 0.15) {
+      this.walkPhase += dt * (4.2 + speed * 2.4);
+      const swing = Math.sin(this.walkPhase) * 0.52 * this.walkBlend;
+      targetLLeg = swing;
+      targetRLeg = -swing;
+      targetLArm = -swing * 0.52 + 0.06 * (1 - this.walkBlend);
+      targetRArm = swing * 0.52 + 0.06 * (1 - this.walkBlend);
+      targetLFore = 0.22;
+      targetRFore = 0.22;
+      targetBodyY = 0.8 + Math.abs(Math.sin(this.walkPhase)) * 0.032 * this.walkBlend;
+      targetBodyX = 0.04 * this.walkBlend;
+      toolToShow = active ? activeTool : 'none';
+    } else {
       const crouchHipAngle = crouch ? 0.55 : 0;
-      const targetBodyY = crouch ? 0.56 : 0.8;
-      this.leftLegPivot.rotation.x = THREE.MathUtils.damp(this.leftLegPivot.rotation.x, crouchHipAngle, 7, dt);
-      this.rightLegPivot.rotation.x = THREE.MathUtils.damp(this.rightLegPivot.rotation.x, -crouchHipAngle * 0.35, 7, dt);
-      this.bodyRoot.rotation.x = THREE.MathUtils.damp(this.bodyRoot.rotation.x, crouch ? 0.22 : active ? 0.08 : 0, 7, dt);
+      const baseBodyY = crouch ? 0.56 : 0.8;
+      targetLLeg = crouchHipAngle;
+      targetRLeg = -crouchHipAngle * 0.35;
+      targetBodyX = crouch ? 0.22 : active ? 0.08 : 0;
 
       if (active && this.currentPhase === 'working') {
-        this.workPhase += dt * 8.5;
+        this.workPhase += dt * 7.8;
         if (activeTool === 'oil') {
-          this.rightArmPivot.rotation.x = 1.05 + Math.sin(this.workPhase * 0.6) * 0.08;
-          this.rightForearmPivot.rotation.x = 0.55;
-          this.leftArmPivot.rotation.x = 0.55;
-          this.leftForearmPivot.rotation.x = 0.45;
+          targetRArm = 1.05 + Math.sin(this.workPhase * 0.6) * 0.08;
+          targetRFore = 0.55;
+          targetLArm = 0.55;
+          targetLFore = 0.45;
         } else if (activeTool === 'spray') {
-          this.rightArmPivot.rotation.x = 0.92 + Math.sin(this.workPhase * 0.8) * 0.14;
-          this.rightArmPivot.rotation.z = Math.sin(this.workPhase * 0.55) * 0.22;
-          this.rightForearmPivot.rotation.x = 0.4;
-          this.leftArmPivot.rotation.x = 0.3;
-          this.leftForearmPivot.rotation.x = 0.35;
+          targetRArm = 0.92 + Math.sin(this.workPhase * 0.8) * 0.14;
+          targetRArmZ = Math.sin(this.workPhase * 0.55) * 0.22;
+          targetRFore = 0.4;
+          targetLArm = 0.3;
+          targetLFore = 0.35;
         } else {
-          this.rightArmPivot.rotation.x = 0.82 + Math.sin(this.workPhase) * 0.24;
-          this.rightArmPivot.rotation.z = THREE.MathUtils.damp(this.rightArmPivot.rotation.z, 0, 6, dt);
-          this.rightForearmPivot.rotation.x = 0.72 + Math.cos(this.workPhase) * 0.35;
-          this.leftArmPivot.rotation.x = 0.68;
-          this.leftForearmPivot.rotation.x = 0.58;
+          targetRArm = 0.82 + Math.sin(this.workPhase) * 0.24;
+          targetRFore = 0.72 + Math.cos(this.workPhase) * 0.35;
+          targetLArm = 0.68;
+          targetLFore = 0.58;
         }
-        this.bodyRoot.position.y = THREE.MathUtils.damp(
-          this.bodyRoot.position.y,
-          targetBodyY + Math.sin(this.workPhase * 1.6) * 0.018,
-          8,
-          dt
-        );
-        this.headGroup.rotation.x = -0.22;
-        showTool(activeTool, Math.sin(this.workPhase * 3.1) > 0.52, Math.sin(this.workPhase * 1.2) > -0.2);
+        targetBodyY = baseBodyY + Math.sin(this.workPhase * 1.6) * 0.016;
+        targetHeadX = -0.22;
+        toolToShow = activeTool;
+        showSparks = Math.sin(this.workPhase * 3.1) > 0.52;
+        showSpray = Math.sin(this.workPhase * 1.2) > -0.2;
       } else if (active && (this.currentPhase === 'diagnosing' || this.currentPhase === 'testing')) {
         this.workPhase += dt * 3.2;
-        this.leftArmPivot.rotation.x = 0.76 + Math.sin(this.workPhase) * 0.06;
-        this.leftForearmPivot.rotation.x = 0.95;
-        this.rightArmPivot.rotation.x = 0.42 + Math.cos(this.workPhase * 1.3) * 0.1;
-        this.rightForearmPivot.rotation.x = 0.65;
-        this.rightArmPivot.rotation.z = 0;
-        this.bodyRoot.position.y = THREE.MathUtils.damp(this.bodyRoot.position.y, 0.8, 8, dt);
-        this.headGroup.rotation.x = -0.16;
-        showTool('scanner', false, false);
+        targetLArm = 0.76 + Math.sin(this.workPhase) * 0.06;
+        targetLFore = 0.95;
+        targetRArm = 0.42 + Math.cos(this.workPhase * 1.3) * 0.1;
+        targetRFore = 0.65;
+        targetBodyY = 0.8;
+        targetHeadX = -0.16;
+        toolToShow = 'scanner';
       } else {
-        this.workPhase += dt * 2;
-        this.leftArmPivot.rotation.x = THREE.MathUtils.damp(this.leftArmPivot.rotation.x, 0.06, 6, dt);
-        this.rightArmPivot.rotation.x = THREE.MathUtils.damp(this.rightArmPivot.rotation.x, 0.06, 6, dt);
-        this.rightArmPivot.rotation.z = THREE.MathUtils.damp(this.rightArmPivot.rotation.z, 0, 6, dt);
-        this.leftForearmPivot.rotation.x = THREE.MathUtils.damp(this.leftForearmPivot.rotation.x, 0.14, 6, dt);
-        this.rightForearmPivot.rotation.x = THREE.MathUtils.damp(this.rightForearmPivot.rotation.x, 0.14, 6, dt);
-        this.bodyRoot.position.y = THREE.MathUtils.damp(
-          this.bodyRoot.position.y,
-          0.8 + Math.sin(this.workPhase) * 0.014,
-          6,
-          dt
-        );
-        this.headGroup.rotation.x = Math.sin(this.workPhase * 0.5) * 0.05;
-        this.headGroup.rotation.y = Math.sin(this.workPhase * 0.35) * 0.16;
-        showTool('none', false, false);
+        this.workPhase += dt * 1.8;
+        targetLArm = 0.06;
+        targetRArm = 0.06;
+        targetLFore = 0.14;
+        targetRFore = 0.14;
+        targetBodyY = 0.8 + Math.sin(this.workPhase) * 0.012;
+        targetHeadX = Math.sin(this.workPhase * 0.5) * 0.04;
+        targetHeadY = Math.sin(this.workPhase * 0.35) * 0.14;
+        toolToShow = 'none';
       }
     }
 
-    const displayAction =
-      isWalking && active ? `Идёт к П#${(order?.vehicle.liftIndex ?? 0) + 1}: ${this.currentAction}` : this.currentAction;
-    this.drawLabel(shortName, displayAction.slice(0, 34), order?.assignedProgress || 0, active);
+    const animLambda = 9.0;
+    this.leftLegPivot.rotation.x = THREE.MathUtils.damp(this.leftLegPivot.rotation.x, targetLLeg, animLambda, dt);
+    this.rightLegPivot.rotation.x = THREE.MathUtils.damp(this.rightLegPivot.rotation.x, targetRLeg, animLambda, dt);
+    this.leftArmPivot.rotation.x = THREE.MathUtils.damp(this.leftArmPivot.rotation.x, targetLArm, animLambda, dt);
+    this.rightArmPivot.rotation.x = THREE.MathUtils.damp(this.rightArmPivot.rotation.x, targetRArm, animLambda, dt);
+    this.rightArmPivot.rotation.z = THREE.MathUtils.damp(this.rightArmPivot.rotation.z, targetRArmZ, 7.5, dt);
+    this.leftForearmPivot.rotation.x = THREE.MathUtils.damp(this.leftForearmPivot.rotation.x, targetLFore, animLambda, dt);
+    this.rightForearmPivot.rotation.x = THREE.MathUtils.damp(this.rightForearmPivot.rotation.x, targetRFore, animLambda, dt);
+    this.bodyRoot.position.y = THREE.MathUtils.damp(this.bodyRoot.position.y, targetBodyY, animLambda, dt);
+    this.bodyRoot.rotation.x = THREE.MathUtils.damp(this.bodyRoot.rotation.x, targetBodyX, 7.5, dt);
+    this.headGroup.rotation.x = THREE.MathUtils.damp(this.headGroup.rotation.x, targetHeadX, 7.0, dt);
+    this.headGroup.rotation.y = THREE.MathUtils.damp(this.headGroup.rotation.y, targetHeadY, 6.0, dt);
+    showTool(toolToShow, showSparks, showSpray);
+
+    this.drawLabel(shortName);
 
     return { desiredLiftHeight, desiredHoodOpen };
   }

@@ -13,6 +13,7 @@ export class PlayerController {
   private rightLeg!: THREE.Mesh;
   private leftArm!: THREE.Mesh;
   private rightArm!: THREE.Mesh;
+  private wrenchGroup!: THREE.Group;
   private walkPhase = 0;
 
   private inspectTarget = new THREE.Vector3(0, 1.1, -1.2);
@@ -79,6 +80,20 @@ export class PlayerController {
     this.rightArm = new THREE.Mesh(armGeo, shirtMat);
     this.rightArm.position.set(0.30, 1.08, 0);
     this.avatar.add(this.rightArm);
+
+    // Metallic wrench held in right hand during the title-screen wheel repair animation
+    this.wrenchGroup = new THREE.Group();
+    const steelMat = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, metalness: 0.85, roughness: 0.25 });
+    const shaft = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.28, 0.016), steelMat);
+    shaft.position.set(0, 0.14, 0);
+    const jaw = new THREE.Mesh(new THREE.TorusGeometry(0.038, 0.012, 6, 12, Math.PI * 1.45), steelMat);
+    jaw.position.set(0, 0.29, 0);
+    jaw.rotation.z = Math.PI * 0.78;
+    this.wrenchGroup.add(shaft, jaw);
+    this.wrenchGroup.position.set(0, -0.22, -0.11);
+    this.wrenchGroup.rotation.x = Math.PI * 0.42;
+    this.wrenchGroup.visible = false;
+    this.rightArm.add(this.wrenchGroup);
 
     // Head with detailed painted player face (aligned to -Z forward)
     const faceTex = createMechanicFaceTexture({
@@ -151,6 +166,41 @@ export class PlayerController {
 
   public updateInspectTarget(target: THREE.Vector3) {
     this.inspectTarget.copy(target);
+  }
+
+  public setMenuRepairPose(x: number, z: number, facingYaw: number, elapsed: number) {
+    this.avatar.visible = true;
+    // Lower whole body smoothly into a crouching/kneeling mechanic stance next to the wheel
+    const bob = Math.sin(elapsed * 2.1) * 0.025;
+    this.avatar.position.set(x, -0.34 + bob, z);
+    this.avatar.rotation.set(0.22, facingYaw, 0);
+    this.leftLeg.position.set(-0.13, 0.48, -0.12);
+    this.leftLeg.rotation.x = -0.85;
+    this.rightLeg.position.set(0.13, 0.42, 0.08);
+    this.rightLeg.rotation.x = 0.72;
+    // Left arm braces calmly on knee; right arm reaches toward the wheel turning a wrench
+    this.leftArm.position.set(-0.28, 1.0, -0.12);
+    this.leftArm.rotation.set(-0.75, 0, 0.14);
+    const wrenchSweep = Math.sin(elapsed * 3.4) * 0.34;
+    this.rightArm.position.set(0.24, 1.04, -0.22);
+    this.rightArm.rotation.set(-1.35 + wrenchSweep * 0.45, 0.08, -0.25);
+    this.wrenchGroup.visible = true;
+    this.wrenchGroup.rotation.z = wrenchSweep;
+  }
+
+  public resetPose() {
+    this.avatar.position.y = 0;
+    this.avatar.rotation.x = 0;
+    this.leftLeg.position.set(-0.13, 0.42, 0);
+    this.leftLeg.rotation.x = 0;
+    this.rightLeg.position.set(0.13, 0.42, 0);
+    this.rightLeg.rotation.x = 0;
+    this.leftArm.position.set(-0.30, 1.08, 0);
+    this.leftArm.rotation.set(0, 0, 0);
+    this.rightArm.position.set(0.30, 1.08, 0);
+    this.rightArm.rotation.set(0, 0, 0);
+    this.wrenchGroup.visible = false;
+    this.wrenchGroup.rotation.z = 0;
   }
 
   public updateAvatarAndCamera(

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Award,
@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { CharacterPortrait } from './components/CharacterPortrait';
 import { GamePanels } from './components/GamePanels';
+import { LoadingScreen } from './components/LoadingScreen';
 import { MainMenu } from './components/MainMenu';
 import { Minimap } from './components/Minimap';
 import { RepairDrawer } from './components/RepairDrawer';
@@ -38,6 +39,8 @@ export default function App() {
   const [panel, setPanel] = useState<ActivePanel>('none');
   const [dockCollapsed, setDockCollapsed] = useState(false);
   const [hasSave, setHasSave] = useState(() => SaveSystem.hasSave());
+  const [showLoading, setShowLoading] = useState(true);
+  const handleLoadingComplete = useCallback(() => setShowLoading(false), []);
 
   useEffect(() => {
     const el = mountRef.current;
@@ -75,6 +78,11 @@ export default function App() {
     <div className="relative w-full h-full overflow-hidden bg-[#0e1116]">
       {/* Isolated Full-Viewport WebGL Canvas Container */}
       <div ref={mountRef} className="absolute inset-0 w-full h-full" />
+
+      {/* Initial Splash Loading Screen */}
+      {showLoading && (
+        <LoadingScreen ready={Boolean(snap)} onComplete={handleLoadingComplete} />
+      )}
 
       {/* Title Screen */}
       {snap && !snap.started && (

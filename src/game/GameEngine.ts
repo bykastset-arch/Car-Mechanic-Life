@@ -13,7 +13,7 @@ import {
   VEHICLE_ARCHETYPES,
 } from './catalog';
 import { DeliveryCourier } from './DeliveryCourier';
-import { CarObstacle, EmployeeActor } from './EmployeeActor';
+import { CarObstacle, EmployeeActor, PostObstacle } from './EmployeeActor';
 import { GarageWorld } from './GarageWorld';
 import { generateCustomerOrder } from './OrderGenerator';
 import { PhysicsSystem } from './PhysicsSystem';
@@ -159,6 +159,17 @@ export class GameEngine {
   private testDriveVehicleId: string | null = null;
   private testYaw = 0;
   private testSpeed = 0;
+  private testSteerAngle = 0;
+  private testCamYaw = 0;
+  private testCamLookOffset = 0;
+  private testCamRoll = 0;
+  private testCamPitch = 0;
+  private testDriveOriginLiftIdx: number | null = null;
+  private testDriveSavedLiftHeight = 0;
+
+  // Dedicated showcase car on title screen when saved lifts are empty
+  private menuShowcaseHandle: VehicleVisualHandle | null = null;
+  private menuShowcaseSavedLiftHeight: number | null = null;
 
   // Bound event listeners
   private onResizeBound = () => this.handleResize();
@@ -335,6 +346,7 @@ export class GameEngine {
     // Discard pending courier deliveries cleanly on reset/reload (saved state restores inventory directly)
     this.courier?.flushAllPending();
     // Clear existing vehicles
+    this.removeMenuShowcaseVehicle();
     this.vehicleHandles.forEach((h) => h.group.parent?.remove(h.group));
     this.vehicleHandles.clear();
 
@@ -370,6 +382,23 @@ export class GameEngine {
           ? 'garage_double'
           : 'garage_starter';
       this.orders = saved.orders;
+      // Restore front wheels on legacy starter oil_change demo truck (where fl/fr were mistakenly hardcoded off)
+      this.orders.forEach((o) => {
+        if (
+          o.orderType === 'oil_change' &&
+          o.vehicle.model === 'Cargo Custom' &&
+          (o.vehicle.brakeService.wheelRemoved.fl || o.vehicle.brakeService.wheelRemoved.fr) &&
+          !o.vehicle.brakeService.padsRemoved?.fl &&
+          !o.vehicle.brakeService.padsRemoved?.fr &&
+          !o.vehicle.brakeService.padsReplaced.fl &&
+          !o.vehicle.brakeService.padsReplaced.fr &&
+          !o.vehicle.brakeService.wheelLoosened?.fl &&
+          !o.vehicle.brakeService.wheelLoosened?.fr
+        ) {
+          o.vehicle.brakeService.wheelRemoved.fl = false;
+          o.vehicle.brakeService.wheelRemoved.fr = false;
+        }
+      });
       this.completedHistory = saved.completedHistory || [];
       this.finance = saved.finance || [];
       this.missions = saved.missions || structuredClone(INITIAL_MISSIONS);
@@ -417,7 +446,7 @@ export class GameEngine {
         l.currentHeight = 0;
       });
 
-      // Spawn starter orders: classic pickup raised on the yellow lift with wheels off (just like screenshot!)
+      // Spawn starter orders: classic pickup raised on the yellow lift with all 4 wheels properly mounted
       const o1 = generateCustomerOrder(1, 0, 'oil_change');
       o1.status = 'in_bay';
       o1.vehicle.liftIndex = 0;
@@ -426,10 +455,8 @@ export class GameEngine {
       o1.vehicle.brand = 'Титан';
       o1.vehicle.model = 'Cargo Custom';
       o1.vehicle.color = '#18181b';
-      o1.vehicle.brakeService.wheelRemoved.fl = true;
-      o1.vehicle.brakeService.wheelRemoved.fr = true;
-      this.garage.lifts[0].targetHeight = 1.78;
-      this.garage.lifts[0].currentHeight = 1.78;
+      this.garage.lifts[0].targetHeight = 0;
+      this.garage.lifts[0].currentHeight = 0;
       const o2 = generateCustomerOrder(1, 1, 'door_replace');
       const o3 = generateCustomerOrder(1, 2, 'paint_job');
       const o4 = generateCustomerOrder(1, 3, 'brake_service');
@@ -730,18 +757,102 @@ export class GameEngine {
     h.shadowPlane.visible = v.liftIndex === null || (this.garage.lifts[v.liftIndex]?.currentHeight || 0) < 0.15;
   }
 
+  private ensureMenuShowcaseVehicle() {
+    const hasBayCar = this.orders.some((o) => o.vehicle.liftIndex !== null && this.vehicleHandles.has(o.vehicle.id));
+    if (hasBayCar) {
+      this.removeMenuShowcaseVehicle();
+      return;
+    }
+    const lift0 = this.garage.lifts[0];
+    if (!lift0) return;
+    if (!this.menuShowcaseHandle) {
+      const demoOrd = generateCustomerOrder(1, 0, 'oil_change');
+      const v = demoOrd.vehicle;
+      v.archetypeId = 'apex_gt';
+      v.type = 'sports';
+      v.brand = 'Apex';
+      v.model = 'GT Coupe';
+      v.color = '#c81e1e';
+      v.plate = 'GT-001';
+      v.hoodOpen = false;
+      v.trunkOpen = false;
+      v.brakeService.wheelRemoved = { fl: false, fr: false, rl: false, rr: false };
+      const handle = this.vehicleFactory.createVehicleVisual(v);
+      handle.group.position.set(0, 0, 0);
+      handle.group.rotation.set(0, 0, 0);
+      lift0.vehicleMount.add(handle.group);
+      this.menuShowcaseHandle = handle;
+    }
+    if (this.menuShowcaseSavedLiftHeight === null) {
+      this.menuShowcaseSavedLiftHeight = lift0.targetHeight;
+    }
+    lift0.targetHeight = 0;
+    lift0.currentHeight = 0;
+  }
+
+  private removeMenuShowcaseVehicle() {
+    if (this.menuShowcaseHandle) {
+      this.menuShowcaseHandle.group.parent?.remove(this.menuShowcaseHandle.group);
+      this.menuShowcaseHandle = null;
+    }
+    if (this.menuShowcaseSavedLiftHeight !== null && this.garage.lifts[0]) {
+      this.garage.lifts[0].targetHeight = this.menuShowcaseSavedLiftHeight;
+      this.menuShowcaseSavedLiftHeight = null;
+    }
+  }
+
+  private getMenuHeroPose(): {
+    carX: number;
+    carZ: number;
+    wheelX: number;
+    wheelZ: number;
+    crouchX: number;
+    crouchZ: number;
+    standX: number;
+    standZ: number;
+    facingYaw: number;
+    lookYaw: number;
+  } {
+    const heroOrd =
+      this.orders.find((o) => o.vehicle.liftIndex === 0 && this.vehicleHandles.has(o.vehicle.id)) ||
+      this.orders.find((o) => o.vehicle.liftIndex !== null && this.vehicleHandles.has(o.vehicle.id));
+    const h = heroOrd ? this.vehicleHandles.get(heroOrd.vehicle.id) : this.menuShowcaseHandle;
+    const liftIdx = heroOrd?.vehicle.liftIndex ?? 0;
+    const lift = this.garage.lifts[liftIdx] || this.garage.lifts[0];
+    const carX = lift ? lift.x : 0;
+    const carZ = lift ? lift.z : -1.2;
+    const halfW = h ? h.arch.width * 0.5 : 0.96;
+    const frontZ = h ? h.arch.wheelBase * 0.45 : 1.35;
+    // Left-front wheel side (clear of left lift post)
+    const wheelX = carX - halfW;
+    const wheelZ = carZ + frontZ;
+    const crouchX = wheelX - 0.62;
+    const crouchZ = wheelZ + 0.08;
+    const standX = wheelX - 0.92;
+    const standZ = wheelZ + 0.36;
+    // Player avatar & camera forward is -Z -> yaw = atan2(-(dx), -(dz))
+    const facingYaw = Math.atan2(-(wheelX - crouchX), -(wheelZ - crouchZ));
+    const lookYaw = Math.atan2(-(carX - standX), -(carZ + frontZ * 0.35 - standZ));
+    return { carX, carZ, wheelX, wheelZ, crouchX, crouchZ, standX, standZ, facingYaw, lookYaw };
+  }
+
   public startGame(newGame = false) {
     this.audio.unlock();
     this.audio.playClick();
+    this.removeMenuShowcaseVehicle();
     if (newGame) {
       SaveSystem.clear();
       this.loadOrInitGame(true);
     }
     this.started = true;
+    this.player.resetPose();
+    this.player.avatar.visible = false;
     this.player.cameraMode = 'first';
-    this.physics.playerBody.position.set(0, 1.0, 4.2);
-    this.player.yaw = 0;
-    this.player.pitch = -0.15;
+    const hero = this.getMenuHeroPose();
+    this.physics.playerBody.position.set(hero.standX, 0.9, hero.standZ);
+    this.physics.playerBody.velocity.set(0, 0, 0);
+    this.player.yaw = hero.lookYaw;
+    this.player.pitch = -0.14;
     this.emitSnapshot();
   }
 
@@ -1539,15 +1650,31 @@ export class GameEngine {
       this.physics.stopTestDriveVehicle();
       this.audio.stopEngine();
       if (this.testDriveVehicleId) {
+        const handle = this.vehicleHandles.get(this.testDriveVehicleId);
+        if (handle) {
+          handle.steeringWheelPivot.rotation.z = 0;
+        }
         const ord = this.orders.find((o) => o.vehicle.id === this.testDriveVehicleId);
         if (ord) {
           ord.vehicle.tested = true;
           this.mountVehicleForOrder(ord);
         }
       }
+      if (this.testDriveOriginLiftIdx !== null && this.garage.lifts[this.testDriveOriginLiftIdx]) {
+        this.garage.lifts[this.testDriveOriginLiftIdx].targetHeight = this.testDriveSavedLiftHeight;
+      }
+      this.testDriveOriginLiftIdx = null;
       this.testDriveVehicleId = null;
+      this.testSteerAngle = 0;
+      this.testCamYaw = 0;
+      this.testCamLookOffset = 0;
+      this.testCamRoll = 0;
+      this.testCamPitch = 0;
+      this.camera.up.set(0, 1, 0);
+      this.camera.fov = this.settings.fov;
+      this.camera.updateProjectionMatrix();
       this.player.cameraMode = 'first';
-      this.showToast('Тест-драйв завершён. Автомобиль возвращён.', 'info');
+      this.showToast('Тест-драйв завершён. Автомобиль возвращён в бокс.', 'info');
       this.emitSnapshot();
       return;
     }
@@ -1561,14 +1688,45 @@ export class GameEngine {
     this.inspectingVehicleId = null;
     this.testDriving = true;
     this.testDriveVehicleId = vid;
-    this.testYaw = 0;
+    this.testDriveOriginLiftIdx = ord.vehicle.liftIndex;
+    const bayLiftIdx = ord.vehicle.liftIndex !== null && this.garage.lifts[ord.vehicle.liftIndex] ? ord.vehicle.liftIndex : 0;
+    const bayLift = this.garage.lifts[bayLiftIdx];
+    this.testDriveSavedLiftHeight = bayLift ? bayLift.targetHeight : 0;
+
+    // Lower lift to floor & open garage door so player drives straight OUT from inside the bay!
+    if (bayLift) {
+      bayLift.targetHeight = 0;
+      bayLift.currentHeight = 0;
+    }
+    this.doorOpen = true;
+    this.garage.doorTargetY = 5.15;
+    this.garage.doorCurrentY = 5.15;
+    this.physics.setDoorOpen(true);
+
+    const startX = bayLift ? bayLift.x : 0;
+    const startZ = bayLift ? bayLift.z : -1.2;
+    this.testYaw = 0; // Facing straight +Z out through the open garage doorway!
     this.testSpeed = 0;
+    this.testSteerAngle = 0;
+    this.testCamYaw = 0;
+    this.testCamLookOffset = 0;
+    this.testCamRoll = 0;
+    this.testCamPitch = 0;
+    handle.targetHoodAngle = 0;
+    handle.currentHoodAngle = 0;
+    handle.targetDoorAngle = 0;
+    handle.currentDoorAngle = 0;
+    handle.targetTrunkAngle = 0;
+    handle.currentTrunkAngle = 0;
+    handle.steeringWheelPivot.rotation.z = 0;
+
+    this.player.avatar.visible = false;
     this.scene.add(handle.group);
-    handle.group.position.set(0, 0.05, 19);
-    handle.group.rotation.set(0, Math.PI / 2, 0);
-    this.physics.startTestDriveVehicle(0, 19, Math.PI / 2);
+    handle.group.position.set(startX, 0.04, startZ);
+    handle.group.rotation.set(0, 0, 0);
+    this.physics.startTestDriveVehicle(startX, startZ, 0);
     this.audio.playEngineStart();
-    this.showToast('Тест-драйв! Управление: W/S/A/D · Esc или кнопка — выйти', 'info');
+    this.showToast('Тест-драйв от 1-го лица! Выезжайте из гаража: W/S/A/D · Esc — выйти', 'info');
     this.emitSnapshot();
   }
 
@@ -2898,6 +3056,17 @@ export class GameEngine {
       carFootprintByLift.set(li, { halfX, halfZ });
     }
 
+    const liftCountNow = this.getActiveGarage().liftCount;
+    const liftXs = [0, 11.1, 17.3, 23.5, 29.7];
+    const liftPosts: PostObstacle[] = [];
+    for (let li = 0; li < liftCountNow && li < liftXs.length; li++) {
+      const lx = liftXs[li];
+      liftPosts.push(
+        { x: lx - 1.78, z: -1.2, halfX: 0.54, halfZ: 0.48 },
+        { x: lx + 1.68, z: -1.2, halfX: 0.44, halfZ: 0.46 }
+      );
+    }
+
     // Employee auto-repair ticks + visible 3D AI mechanic animation
     this.employees.forEach((emp, empIdx) => {
       const actor = this.employeeActors.get(emp.id);
@@ -2948,7 +3117,8 @@ export class GameEngine {
           bayCenter,
           this.getEmployeeHomePos(empIdx),
           carObstacles,
-          footprint
+          footprint,
+          liftPosts
         );
 
         if (activeOrd && lift && this.inspectingVehicleId !== activeOrd.vehicle.id) {
@@ -2971,11 +3141,11 @@ export class GameEngine {
       const actor = this.employeeActors.get(emp.id);
       if (actor && actor.group.visible) activeActors.push(actor);
     }
-    const liftCountNow = this.getActiveGarage().liftCount;
     const eastBound =
       (liftCountNow >= 5 ? 32.8 : liftCountNow >= 4 ? 26.6 : liftCountNow >= 3 ? 20.4 : liftCountNow >= 2 ? 14.2 : 8.0) -
       0.9;
-    const MIN_EMP_DIST = 1.28;
+    const MIN_EMP_DIST = 1.24;
+    const sepFactor = Math.min(0.28, dt * 4.2);
     for (let i = 0; i < activeActors.length; i++) {
       for (let j = i + 1; j < activeActors.length; j++) {
         const a = activeActors[i].group.position;
@@ -2991,9 +3161,8 @@ export class GameEngine {
           }
           const nx = dx / d;
           const nz = dz / d;
-          const push = (MIN_EMP_DIST - d) * 0.5;
-          // Tangential sidestep breaks exact face-to-face deadlocks
-          const sideStep = push * 0.35;
+          const push = (MIN_EMP_DIST - d) * sepFactor;
+          const sideStep = push * 0.18;
           const tx = -nz;
           const tz = nx;
           a.x -= nx * push + tx * sideStep;
@@ -3003,7 +3172,7 @@ export class GameEngine {
         }
       }
 
-      // Hard AABB push-out against every low vehicle (< 1.35m lift height) so mechanics NEVER clip inside cars
+      // Hard safety AABB clamp against low vehicles & hydraulic lift columns (soft steering already keeps clear)
       const p = activeActors[i].group.position;
       for (let k = 0; k < carObstacles.length; k++) {
         const obs = carObstacles[k];
@@ -3021,26 +3190,17 @@ export class GameEngine {
         }
       }
 
-      // Solid push-out against every active hydraulic lift column & control box
-      const liftXs = [0, 11.1, 17.3, 23.5, 29.7];
-      for (let li = 0; li < liftCountNow && li < liftXs.length; li++) {
-        const lx = liftXs[li];
-        const posts: [number, number, number, number][] = [
-          [lx - 1.78, -1.2, 0.54, 0.48],
-          [lx + 1.68, -1.2, 0.44, 0.46],
-        ];
-        for (let pi = 0; pi < posts.length; pi++) {
-          const [ox, oz, hx, hz] = posts[pi];
-          const relX = p.x - ox;
-          const relZ = p.z - oz;
-          const penX = hx - Math.abs(relX);
-          const penZ = hz - Math.abs(relZ);
-          if (penX > 0 && penZ > 0) {
-            if (penX < penZ) {
-              p.x = ox + (relX >= 0 ? hx : -hx);
-            } else {
-              p.z = oz + (relZ >= 0 ? hz : -hz);
-            }
+      for (let pi = 0; pi < liftPosts.length; pi++) {
+        const post = liftPosts[pi];
+        const relX = p.x - post.x;
+        const relZ = p.z - post.z;
+        const penX = post.halfX - Math.abs(relX);
+        const penZ = post.halfZ - Math.abs(relZ);
+        if (penX > 0 && penZ > 0) {
+          if (penX < penZ) {
+            p.x = post.x + (relX >= 0 ? post.halfX : -post.halfX);
+          } else {
+            p.z = post.z + (relZ >= 0 ? post.halfZ : -post.halfZ);
           }
         }
       }
@@ -3050,10 +3210,13 @@ export class GameEngine {
     }
 
     if (!this.started) {
-      // Dramatic low-angle interior shot gazing up at the lifted vehicle, yellow lift, loft & skylight roof!
-      const sway = Math.sin(this.elapsed * 0.25) * 0.9;
-      this.camera.position.set(-2.4 + sway, 1.55, 4.4);
-      this.camera.lookAt(0.3, 2.35, -1.6);
+      // Title-screen showcase: ensure a hero car is ALWAYS visible on the lift & frame cleanly clear of the red tool cart!
+      this.ensureMenuShowcaseVehicle();
+      const hero = this.getMenuHeroPose();
+      this.player.setMenuRepairPose(hero.crouchX, hero.crouchZ, hero.facingYaw, this.elapsed);
+      const sway = Math.sin(this.elapsed * 0.24) * 0.42;
+      this.camera.position.set(hero.carX - 1.75 + sway, 1.48, hero.carZ + 4.45);
+      this.camera.lookAt(hero.carX - 0.92, 0.82, hero.carZ + 0.15);
       return;
     }
 
@@ -3062,9 +3225,12 @@ export class GameEngine {
       const accel = (this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : 0) - (this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : 0);
       const steer = (this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0) - (this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0);
       this.testSpeed = THREE.MathUtils.damp(this.testSpeed, accel * 14, 2.5, dt);
-      if (Math.abs(this.testSpeed) > 0.3) {
-        this.testYaw += steer * 1.9 * dt * Math.sign(this.testSpeed);
+      if (Math.abs(this.testSpeed) > 0.25) {
+        this.testYaw += steer * 1.85 * dt * Math.sign(this.testSpeed);
       }
+      // Smoothly turn steering wheel CCW when steering left (+1), CW when right (-1)
+      this.testSteerAngle = THREE.MathUtils.damp(this.testSteerAngle, -steer * 1.25, 8.5, dt);
+
       const vx = Math.sin(this.testYaw) * this.testSpeed;
       const vz = Math.cos(this.testYaw) * this.testSpeed;
       this.physics.testCarBody.velocity.x = vx;
@@ -3077,14 +3243,51 @@ export class GameEngine {
         const bp = this.physics.testCarBody.position;
         handle.group.position.set(bp.x, 0.04, bp.z);
         handle.group.rotation.y = this.testYaw;
-        // Follow camera behind test-drive car
-        const desiredCam = _vec3.set(
-          bp.x - Math.sin(this.testYaw) * 7.5,
-          3.2,
-          bp.z - Math.cos(this.testYaw) * 7.5
+        handle.steeringWheelPivot.rotation.z = this.testSteerAngle;
+
+        // Spin all 4 wheel hubs as the car rolls out of the garage onto the road
+        const wheelSpin = (this.testSpeed * dt) / Math.max(0.25, handle.arch.wheelRadius);
+        (['fl', 'fr', 'rl', 'rr'] as WheelCorner[]).forEach((c) => {
+          handle.wheelMeshes[c].rotation.x += wheelSpin;
+        });
+
+        // Smooth FIRST-PERSON driver cockpit camera with damped head-turn, cornering lean, pitch squat & speed FOV
+        this.testCamYaw = THREE.MathUtils.damp(this.testCamYaw, this.testYaw, 10.5, dt);
+        this.testCamLookOffset = THREE.MathUtils.damp(this.testCamLookOffset, steer * 0.14, 3.8, dt);
+        const speedNorm = Math.min(1, Math.abs(this.testSpeed) / 14);
+        this.testCamRoll = THREE.MathUtils.damp(this.testCamRoll, -steer * speedNorm * 0.024, 4.4, dt);
+        this.testCamPitch = THREE.MathUtils.damp(this.testCamPitch, accel * 0.012, 4.2, dt);
+
+        const targetFov = 64 + speedNorm * 6;
+        if (Math.abs(this.camera.fov - targetFov) > 0.05) {
+          this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 4.5, dt);
+          this.camera.updateProjectionMatrix();
+        }
+
+        const sinY = Math.sin(this.testYaw);
+        const cosY = Math.cos(this.testYaw);
+        const eyeL = handle.cockpitEyeLocal;
+        const vib = Math.abs(this.testSpeed) > 0.5 ? Math.sin(this.elapsed * 16) * 0.004 * speedNorm : 0;
+        const eyeX = bp.x + eyeL.x * cosY + eyeL.z * sinY;
+        const eyeY = 0.04 + eyeL.y + vib;
+        const eyeZ = bp.z - eyeL.x * sinY + eyeL.z * cosY;
+
+        const lookYaw = this.testCamYaw + this.testCamLookOffset;
+        const forwardX = Math.sin(lookYaw);
+        const forwardZ = Math.cos(lookYaw);
+        // Right vector perpendicular to camera forward for smooth subtle body roll while cornering
+        const rightX = -forwardZ;
+        const rightZ = forwardX;
+        const sinR = Math.sin(this.testCamRoll);
+        const cosR = Math.cos(this.testCamRoll);
+        this.camera.up.set(rightX * sinR, cosR, rightZ * sinR).normalize();
+
+        this.camera.position.set(eyeX, eyeY, eyeZ);
+        this.camera.lookAt(
+          eyeX + forwardX * 14,
+          eyeY - 0.10 + this.testCamPitch * 6,
+          eyeZ + forwardZ * 14
         );
-        this.camera.position.lerp(desiredCam, 1 - Math.exp(-6 * dt));
-        this.camera.lookAt(bp.x, 1.0, bp.z);
       }
       this.audio.updateEngineDrive(true, this.testSpeed / 14);
     } else {

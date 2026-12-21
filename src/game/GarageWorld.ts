@@ -3454,10 +3454,10 @@ export class GarageWorld {
       const roofY = arch.rideHeight + arch.height * 0.78;
       const roofZ = arch.type === 'truck' ? arch.length * 0.06 : arch.type === 'suv' ? -0.35 : -0.22;
       // Place pelvis slightly higher on tall trucks/SUVs so chest & head fill the windows like a real adult
-      const cushionTopY = beltY - (arch.type === 'suv' || arch.type === 'truck' ? 0.06 : 0.1);
-      const availHeadroom = roofY - 0.04 - cushionTopY;
+      const cushionTopY = beltY - (arch.type === 'suv' || arch.type === 'truck' ? 0.06 : arch.type === 'sports' ? 0.2 : 0.12);
+      const availHeadroom = roofY - 0.05 - cushionTopY;
       // Person head top sits at ~0.68m above seat cushion at scale=1
-      const fitScale = Math.min(1.16, Math.max(0.86, (availHeadroom - 0.05) / 0.68));
+      const fitScale = Math.min(1.12, Math.max(0.62, (availHeadroom - 0.06) / 0.68));
       const seatZ = roofZ + 0.05;
 
       const driverPalettes = [
@@ -3920,8 +3920,8 @@ export class GarageWorld {
     // Authentic synchronized Russian traffic signal cycle
     const cycleDurations: Record<TrafficSignalState, number> = {
       car_green: 10.0,
-      car_yellow: 2.2,
-      ped_green: 6.5,
+      car_yellow: 3.0,
+      ped_green: 6.8,
       ped_blink: 2.4,
       car_yellow_prep: 1.6,
     };
@@ -3962,8 +3962,14 @@ export class GarageWorld {
       this.signalLensMats.redGlares.forEach((s) => ((s.material as THREE.SpriteMaterial).opacity = redOn ? glareOp : 0));
       this.signalLensMats.yellowGlares.forEach((s) => ((s.material as THREE.SpriteMaterial).opacity = yellowOn ? glareOp : 0));
       this.signalLensMats.greenGlares.forEach((s) => ((s.material as THREE.SpriteMaterial).opacity = greenOn ? glareOp : 0));
-      this.signalLensMats.pedRed.forEach((m) => (m.emissiveIntensity = pedRedOn ? glowBoost : 0.05));
-      this.signalLensMats.pedGreen.forEach((m) => (m.emissiveIntensity = pedGreenOn ? glowBoost : 0.05));
+      this.signalLensMats.pedRed.forEach((m) => {
+        m.emissiveIntensity = pedRedOn ? glowBoost : 0.02;
+        m.color.setScalar(pedRedOn ? 1.0 : 0.16);
+      });
+      this.signalLensMats.pedGreen.forEach((m) => {
+        m.emissiveIntensity = pedGreenOn ? glowBoost : 0.02;
+        m.color.setScalar(pedGreenOn ? 1.0 : 0.16);
+      });
     }
 
     // Read live pedestrian positions so cars ALWAYS yield to anyone inside the crosswalk
@@ -4025,14 +4031,19 @@ export class GarageWorld {
         }
       }
 
-      // B) Yield strictly to any pedestrian crossing inside this lane
+      // B) Yield strictly to any pedestrian crossing the road OR entering the crosswalk area
       for (let p = 0; p < pedPositions.length; p++) {
         const ped = pedPositions[p];
-        if (Math.abs(ped.z - tc.z) < tc.width * 0.5 + 1.55) {
+        const inCrosswalkCorridor =
+          Math.abs(ped.x) < 2.8 &&
+          Math.abs(ped.z - 29) < 7.5 &&
+          this.signalState !== 'car_green';
+        const nearLane = Math.abs(ped.z - tc.z) < tc.width * 0.5 + 2.1;
+        if (nearLane || inCrosswalkCorridor) {
           const distAhead = (ped.x - frontX) * tc.dir;
-          if (distAhead > -0.6 && distAhead < 14.5) {
+          if (distAhead > -0.5 && distAhead < 16.5) {
             targetSpeed =
-              distAhead < 4.4 ? 0 : Math.min(targetSpeed, Math.max(0, (distAhead - 2.6) * 1.45));
+              distAhead < 5.2 ? 0 : Math.min(targetSpeed, Math.max(0, (distAhead - 3.2) * 1.35));
           }
         }
       }
