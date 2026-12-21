@@ -1,0 +1,6 @@
+{
+  "name": "Car Mechanic Life",
+  "description": "Полноценный 3D-симулятор автомеханика: диагностика, ремонт автомобилей, экономика, магазин запчастей, сотрудники и развитие автомастерской.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
