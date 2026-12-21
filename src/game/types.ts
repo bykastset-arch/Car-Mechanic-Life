@@ -64,6 +64,7 @@ export interface VehicleArchetype {
   wheelBase: number;
   trackWidth: number;
   rideHeight: number;
+  minGarageTier?: number; // 1..5 (4 = Тюнинг-ателье Апекс, 5 = Мега-Автоцентр Гранд)
 }
 
 export type RepairStepStage = 'idle' | 'unbolted' | 'removed' | 'installed' | 'verified';
@@ -158,7 +159,12 @@ export type OrderType =
   | 'alternator_fail'
   | 'steering_rack'
   | 'rust_weld'
-  | 'full_service';
+  | 'full_service'
+  | 'twin_turbo_build'
+  | 'carbon_aero_kit'
+  | 'ceramic_concours'
+  | 'v12_overhaul'
+  | 'hypercar_carbon_brakes';
 
 export type OrderStatus =
   | 'waiting'

@@ -13,7 +13,7 @@ import {
   VEHICLE_ARCHETYPES,
 } from './catalog';
 import { DeliveryCourier } from './DeliveryCourier';
-import { EmployeeActor } from './EmployeeActor';
+import { CarObstacle, EmployeeActor } from './EmployeeActor';
 import { GarageWorld } from './GarageWorld';
 import { generateCustomerOrder } from './OrderGenerator';
 import { PhysicsSystem } from './PhysicsSystem';
@@ -96,7 +96,7 @@ export class GameEngine {
   private activeGarageId = 'garage_starter';
   private employees: EmployeeDef[] = structuredClone(INITIAL_EMPLOYEES);
   private garageFaults: GarageFault[] = [];
-  private faultSpawnTimer = 55;
+  private faultSpawnTimer = 260;
   private orders: CustomerOrder[] = [];
   private completedHistory: CustomerOrder[] = [];
   private finance: FinanceEntry[] = [];
@@ -231,7 +231,7 @@ export class GameEngine {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.18;
+    this.renderer.toneMappingExposure = 1.12;
     this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -247,8 +247,8 @@ export class GameEngine {
 
   private initScene() {
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x9cbbe0);
-    this.scene.fog = new THREE.FogExp2(0x9cbbe0, 0.0068);
+    this.scene.background = new THREE.Color(0xb8d7f5);
+    this.scene.fog = new THREE.FogExp2(0xb8d7f5, 0.0042);
 
     const aspect = (this.container.clientWidth || window.innerWidth) / (this.container.clientHeight || window.innerHeight);
     this.camera = new THREE.PerspectiveCamera(58, aspect, 0.15, 460);
@@ -258,26 +258,27 @@ export class GameEngine {
     // Zero-dependency RoomEnvironment for authentic PBR metal & car clearcoat reflections
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    this.scene.environmentIntensity = 1.25;
+    this.scene.environmentIntensity = 1.18;
     pmrem.dispose();
 
-    // Balanced warm sunlit skylight + cool sky/slate fill rig
-    this.hemiLight = new THREE.HemisphereLight(0xdbeafe, 0x4b5563, 0.95);
+    // Sunlit Mediterranean rig: crisp azure sky fill + warm stone ground bounce + golden sun key
+    this.hemiLight = new THREE.HemisphereLight(0xb8dcff, 0x9a7b5c, 1.02);
     this.scene.add(this.hemiLight);
 
-    this.sunLight = new THREE.DirectionalLight(0xfff4db, 2.75);
-    this.sunLight.position.set(14, 28, 12);
+    this.sunLight = new THREE.DirectionalLight(0xfff1cf, 3.15);
+    this.sunLight.position.set(22, 32, 18);
     this.sunLight.castShadow = !this.isSoftwareGl;
     this.sunLight.shadow.mapSize.set(2048, 2048);
     this.sunLight.shadow.camera.near = 2;
-    this.sunLight.shadow.camera.far = 85;
-    const d = 26;
+    this.sunLight.shadow.camera.far = 95;
+    const d = 32;
     this.sunLight.shadow.camera.left = -d;
     this.sunLight.shadow.camera.right = d;
     this.sunLight.shadow.camera.top = d;
     this.sunLight.shadow.camera.bottom = -d;
-    this.sunLight.shadow.bias = -0.0004;
-    this.sunLight.shadow.normalBias = 0.018;
+    this.sunLight.shadow.bias = -0.00035;
+    this.sunLight.shadow.normalBias = 0.015;
+    this.sunLight.shadow.radius = 2.4;
     this.scene.add(this.sunLight);
 
     this.rimLight = new THREE.DirectionalLight(0x9bc8ff, 0.85);
@@ -391,7 +392,7 @@ export class GameEngine {
       this.activeGarageId = 'garage_starter';
       this.employees = structuredClone(INITIAL_EMPLOYEES);
       this.garageFaults = [];
-      this.faultSpawnTimer = 55;
+      this.faultSpawnTimer = 260;
       this.completedHistory = [];
       this.finance = [
         {
@@ -427,8 +428,8 @@ export class GameEngine {
       o1.vehicle.color = '#18181b';
       o1.vehicle.brakeService.wheelRemoved.fl = true;
       o1.vehicle.brakeService.wheelRemoved.fr = true;
-      this.garage.lifts[0].targetHeight = 1.45;
-      this.garage.lifts[0].currentHeight = 1.45;
+      this.garage.lifts[0].targetHeight = 1.78;
+      this.garage.lifts[0].currentHeight = 1.78;
       const o2 = generateCustomerOrder(1, 1, 'door_replace');
       const o3 = generateCustomerOrder(1, 2, 'paint_job');
       const o4 = generateCustomerOrder(1, 3, 'brake_service');
@@ -482,20 +483,31 @@ export class GameEngine {
     const assignedLiftIdx = liftCount >= 2 ? 1 + (empIndex % extraBays) : 0;
     const slotOnBay = Math.floor(empIndex / extraBays);
     const lift = this.garage.lifts[assignedLiftIdx] || this.garage.lifts[0];
-    // Guarantee generous >= 2.2m separation so idle mechanics and their badges never stack
-    const xOffsets = [-1.95, 1.95, 0.0, -2.0, 2.0];
-    const zOffsets = [3.1, 3.1, 4.3, 4.6, 4.6];
+    // Place idle mechanics at clear, distinct stations in front of their assigned bay
+    const xOffsets = [-1.8, 1.8, 0.0, -1.9, 1.9];
+    const zOffsets = [3.2, 3.2, 4.5, 4.7, 4.7];
     const ox = xOffsets[slotOnBay % xOffsets.length];
     const oz = zOffsets[slotOnBay % zOffsets.length];
+    const eastWall = liftCount >= 5 ? 32.8 : liftCount >= 4 ? 26.6 : liftCount >= 3 ? 20.4 : liftCount >= 2 ? 14.2 : 8.0;
     return {
-      x: lift.x + ox,
-      z: lift.z + oz,
+      x: THREE.MathUtils.clamp(lift.x + ox, -6.8, eastWall - 1.0),
+      z: THREE.MathUtils.clamp(lift.z + oz, -6.7, 4.9),
     };
+  }
+
+  private relocateIdleEmployees() {
+    this.employees.forEach((emp, i) => {
+      if (!emp.hired || emp.activeOrderId) return;
+      const actor = this.employeeActors.get(emp.id);
+      if (!actor) return;
+      const home = this.getEmployeeHomePos(i);
+      actor.group.position.set(home.x, 0, home.z);
+    });
   }
 
   private applyUpgradesToWorld() {
     const activeGarage = this.getActiveGarage();
-    this.garage.setGarageTier(activeGarage.liftCount);
+    this.garage.setGarageTheme(activeGarage.id, activeGarage.liftCount);
     this.physics.setGarageTier(activeGarage.liftCount);
     this.garage.setLedUpgrade(this.upgrades.includes('upgrade_led_lighting'));
     this.garage.syncFaultMarkers(this.garageFaults);
@@ -953,7 +965,7 @@ export class GameEngine {
       );
     } else if (focus === 'underbody') {
       if (lift && lift.targetHeight < 1.3) {
-        lift.targetHeight = 1.65;
+        lift.targetHeight = 1.82;
         this.audio.playLift();
       }
       this.inspectLocalOffset.set(0, 0.16, 0.22);
@@ -1652,7 +1664,10 @@ export class GameEngine {
 
     // Bring in a new client order ONLY while СТО is open (05:00–23:00)
     if (this.isShopOpen()) {
-      this.spawnNextCustomerOrder();
+      const targetMax = this.getMaxActiveOrders();
+      while (this.orders.length < targetMax) {
+        this.spawnNextCustomerOrder();
+      }
     } else {
       this.showToast('СТО закрыто — новые клиенты придут в 05:00.', 'info');
     }
@@ -1660,6 +1675,12 @@ export class GameEngine {
     this.syncMissions();
     this.saveGame(true);
     this.emitSnapshot();
+  }
+
+  private getMaxActiveOrders(): number {
+    const tier = this.getActiveGarage().liftCount;
+    // Starter: 4, Double: 5, Pro: 6, Tuning «Апекс»: 7, Mega «Гранд»: 8
+    return Math.min(this.garage.parkSlots.length, 3 + tier);
   }
 
   private spawnNextCustomerOrder() {
@@ -1672,7 +1693,8 @@ export class GameEngine {
       }
     }
     const existingTypes = this.orders.map((o) => o.orderType);
-    const nextOrder = generateCustomerOrder(this.day, freeSlot, undefined, existingTypes);
+    const garageTier = this.getActiveGarage().liftCount;
+    const nextOrder = generateCustomerOrder(this.day, freeSlot, undefined, existingTypes, garageTier);
     this.orders.push(nextOrder);
     this.mountVehicleForOrder(nextOrder);
   }
@@ -1694,7 +1716,8 @@ export class GameEngine {
     }
 
     if (open) {
-      while (this.orders.length < Math.min(4, this.garage.parkSlots.length)) {
+      const targetMax = this.getMaxActiveOrders();
+      while (this.orders.length < targetMax) {
         this.spawnNextCustomerOrder();
       }
       if (announce) {
@@ -1817,6 +1840,13 @@ export class GameEngine {
       this.unlockAchievement('ach_expand');
     }
     this.applyUpgradesToWorld();
+    this.relocateIdleEmployees();
+    if (this.isShopOpen()) {
+      const targetMax = this.getMaxActiveOrders();
+      while (this.orders.length < targetMax) {
+        this.spawnNextCustomerOrder();
+      }
+    }
     this.gainXp(def.liftCount >= 3 ? 220 : 150);
     this.audio.playCash();
     this.syncMissions();
@@ -1861,6 +1891,13 @@ export class GameEngine {
       }
     });
     this.applyUpgradesToWorld();
+    this.relocateIdleEmployees();
+    if (this.isShopOpen()) {
+      const targetMax = this.getMaxActiveOrders();
+      while (this.orders.length < targetMax) {
+        this.spawnNextCustomerOrder();
+      }
+    }
     this.syncMissions();
     this.saveGame(true);
     this.audio.playClick();
@@ -2218,6 +2255,7 @@ export class GameEngine {
     window.addEventListener('pointermove', this.onPointerMoveBound);
     window.addEventListener('pointerup', this.onPointerUpBound);
     dom.addEventListener('wheel', this.onWheelBound, { passive: true });
+    window.addEventListener('blur', () => this.keys.clear());
   }
 
   private handleResize() {
@@ -2534,7 +2572,7 @@ export class GameEngine {
         const li = Number(target.id.split('_')[1]);
         const inBay = this.orders.find((o) => o.vehicle.liftIndex === li);
         if (inBay) {
-          const nextH = this.garage.lifts[li].targetHeight > 0.8 ? 0 : 1.65;
+          const nextH = this.garage.lifts[li].targetHeight > 0.8 ? 0 : 1.82;
           this.setLiftHeight(li, nextH);
         } else {
           this.onOpenPanel('orders');
@@ -2829,17 +2867,38 @@ export class GameEngine {
     // Visual delivery courier van & walking driver
     this.courier?.update(dt, this.elapsed, this.doorOpen, isNight);
 
-    // Garage equipment breakdown timer (only during active play after tutorial)
-    if (this.started && this.tutorialDone && this.garageFaults.length < 2) {
+    // Garage equipment breakdown timer (rare: max 1 active fault, every ~5-9 minutes)
+    if (this.started && this.tutorialDone && this.garageFaults.length < 1) {
       this.faultSpawnTimer -= dt;
       if (this.faultSpawnTimer <= 0) {
-        this.faultSpawnTimer = 75 + Math.random() * 45;
+        this.faultSpawnTimer = 300 + Math.random() * 240;
         this.spawnRandomGarageFault();
       }
     }
 
+    // Build solid AABBs for every vehicle currently on a lift so employees walk around cars & never clip inside
+    const carObstacles: CarObstacle[] = [];
+    const carFootprintByLift = new Map<number, { halfX: number; halfZ: number }>();
+    for (let i = 0; i < this.orders.length; i++) {
+      const o = this.orders[i];
+      const li = o.vehicle.liftIndex;
+      if (li === null) continue;
+      const lift = this.garage.lifts[li];
+      if (!lift || !lift.group.visible) continue;
+      const arch = VEHICLE_ARCHETYPES.find((a) => a.id === o.vehicle.archetypeId) || VEHICLE_ARCHETYPES[0];
+      const halfX = arch.width * 0.5 + 0.42;
+      const halfZ = arch.length * 0.5 + 0.42;
+      carObstacles.push({
+        x: lift.x,
+        z: lift.z,
+        halfX,
+        halfZ,
+        liftHeight: lift.currentHeight,
+      });
+      carFootprintByLift.set(li, { halfX, halfZ });
+    }
+
     // Employee auto-repair ticks + visible 3D AI mechanic animation
-    this.ensureEmployeeActors();
     this.employees.forEach((emp, empIdx) => {
       const actor = this.employeeActors.get(emp.id);
       const ord = emp.hired && emp.activeOrderId ? this.orders.find((o) => o.id === emp.activeOrderId) : undefined;
@@ -2878,7 +2937,19 @@ export class GameEngine {
         const activeOrd = emp.hired && emp.activeOrderId ? this.orders.find((o) => o.id === emp.activeOrderId) : undefined;
         const lift = activeOrd && activeOrd.vehicle.liftIndex !== null ? this.garage.lifts[activeOrd.vehicle.liftIndex] : null;
         const bayCenter = lift ? { x: lift.x, z: lift.z } : null;
-        const res = actor.update(dt, emp, activeOrd, bayCenter, this.getEmployeeHomePos(empIdx));
+        const footprint =
+          activeOrd && activeOrd.vehicle.liftIndex !== null
+            ? carFootprintByLift.get(activeOrd.vehicle.liftIndex) ?? null
+            : null;
+        const res = actor.update(
+          dt,
+          emp,
+          activeOrd,
+          bayCenter,
+          this.getEmployeeHomePos(empIdx),
+          carObstacles,
+          footprint
+        );
 
         if (activeOrd && lift && this.inspectingVehicleId !== activeOrd.vehicle.id) {
           if (res.desiredLiftHeight !== null) {
@@ -2892,11 +2963,18 @@ export class GameEngine {
       }
     });
 
-    // Live pairwise separation between hired employees so they never clip through each other
-    const activeActors = this.employees
-      .filter((e) => e.hired)
-      .map((e) => this.employeeActors.get(e.id))
-      .filter((a): a is EmployeeActor => Boolean(a && a.group.visible));
+    // Live pairwise separation with gentle tangential sidestep + car AABB push-out + garage bounds clamp
+    const activeActors: EmployeeActor[] = [];
+    for (let i = 0; i < this.employees.length; i++) {
+      const emp = this.employees[i];
+      if (!emp.hired) continue;
+      const actor = this.employeeActors.get(emp.id);
+      if (actor && actor.group.visible) activeActors.push(actor);
+    }
+    const liftCountNow = this.getActiveGarage().liftCount;
+    const eastBound =
+      (liftCountNow >= 5 ? 32.8 : liftCountNow >= 4 ? 26.6 : liftCountNow >= 3 ? 20.4 : liftCountNow >= 2 ? 14.2 : 8.0) -
+      0.9;
     const MIN_EMP_DIST = 1.28;
     for (let i = 0; i < activeActors.length; i++) {
       for (let j = i + 1; j < activeActors.length; j++) {
@@ -2911,15 +2989,64 @@ export class GameEngine {
             dz = 0;
             d = 1;
           }
-          const push = (MIN_EMP_DIST - d) * 0.5;
           const nx = dx / d;
           const nz = dz / d;
-          a.x -= nx * push;
-          a.z -= nz * push;
-          b.x += nx * push;
-          b.z += nz * push;
+          const push = (MIN_EMP_DIST - d) * 0.5;
+          // Tangential sidestep breaks exact face-to-face deadlocks
+          const sideStep = push * 0.35;
+          const tx = -nz;
+          const tz = nx;
+          a.x -= nx * push + tx * sideStep;
+          a.z -= nz * push + tz * sideStep;
+          b.x += nx * push + tx * sideStep;
+          b.z += nz * push + tz * sideStep;
         }
       }
+
+      // Hard AABB push-out against every low vehicle (< 1.35m lift height) so mechanics NEVER clip inside cars
+      const p = activeActors[i].group.position;
+      for (let k = 0; k < carObstacles.length; k++) {
+        const obs = carObstacles[k];
+        if (obs.liftHeight >= 1.35) continue;
+        const relX = p.x - obs.x;
+        const relZ = p.z - obs.z;
+        const penX = obs.halfX - Math.abs(relX);
+        const penZ = obs.halfZ - Math.abs(relZ);
+        if (penX > 0 && penZ > 0) {
+          if (penX < penZ) {
+            p.x = obs.x + (relX >= 0 ? obs.halfX : -obs.halfX);
+          } else {
+            p.z = obs.z + (relZ >= 0 ? obs.halfZ : -obs.halfZ);
+          }
+        }
+      }
+
+      // Solid push-out against every active hydraulic lift column & control box
+      const liftXs = [0, 11.1, 17.3, 23.5, 29.7];
+      for (let li = 0; li < liftCountNow && li < liftXs.length; li++) {
+        const lx = liftXs[li];
+        const posts: [number, number, number, number][] = [
+          [lx - 1.78, -1.2, 0.54, 0.48],
+          [lx + 1.68, -1.2, 0.44, 0.46],
+        ];
+        for (let pi = 0; pi < posts.length; pi++) {
+          const [ox, oz, hx, hz] = posts[pi];
+          const relX = p.x - ox;
+          const relZ = p.z - oz;
+          const penX = hx - Math.abs(relX);
+          const penZ = hz - Math.abs(relZ);
+          if (penX > 0 && penZ > 0) {
+            if (penX < penZ) {
+              p.x = ox + (relX >= 0 ? hx : -hx);
+            } else {
+              p.z = oz + (relZ >= 0 ? hz : -hz);
+            }
+          }
+        }
+      }
+
+      p.x = THREE.MathUtils.clamp(p.x, -6.8, eastBound);
+      p.z = THREE.MathUtils.clamp(p.z, -6.7, 4.9);
     }
 
     if (!this.started) {
@@ -2968,7 +3095,7 @@ export class GameEngine {
         const side = (this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0) - (this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0);
         if (fwd !== 0 || side !== 0) {
           isMoving = true;
-          const speed = isSprinting ? 8.2 : 4.8;
+          const speed = isSprinting ? 9.6 : 5.6;
           const dirX = (-Math.sin(this.player.yaw) * fwd + Math.cos(this.player.yaw) * side);
           const dirZ = (-Math.cos(this.player.yaw) * fwd - Math.sin(this.player.yaw) * side);
           const len = Math.hypot(dirX, dirZ) || 1;
@@ -2983,10 +3110,12 @@ export class GameEngine {
         this.physics.playerBody.velocity.z = 0;
       }
 
+      this.physics.playerBody.velocity.y = 0;
+      this.physics.playerBody.position.y = 0.9;
       this.physics.step(dt);
       this.resolvePlayerVehicleCollisions();
       const bp = this.physics.playerBody.position;
-      if (bp.y < 0.9) bp.y = 0.9;
+      bp.y = 0.9;
       _vec3.set(bp.x, bp.y, bp.z);
       const activeLiftCount = this.getActiveGarage().liftCount;
       const insideMaxX =
@@ -3076,41 +3205,119 @@ export class GameEngine {
     const skyDome = new THREE.Mesh(new THREE.SphereGeometry(320, 32, 20), skyMat);
     this.scene.add(skyDome);
 
-    // Glowing Sun disc + radial halo
+    // Helper: silky pure-circular radial corona texture (zero square edges!)
+    const makeRoundGlowTex = (innerColor: string, midColor: string, outerColor: string) => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 256;
+      canvas.height = 256;
+      const ctx = canvas.getContext('2d')!;
+      ctx.clearRect(0, 0, 256, 256);
+      const grad = ctx.createRadialGradient(128, 128, 4, 128, 128, 122);
+      grad.addColorStop(0, innerColor);
+      grad.addColorStop(0.24, midColor);
+      grad.addColorStop(0.6, outerColor);
+      grad.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(128, 128, 126, 0, Math.PI * 2);
+      ctx.fill();
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      return tex;
+    };
+
+    // Helper: delicate silver lunar disc texture with subtle maria & craters
+    const makeMoonTex = () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 256;
+      canvas.height = 256;
+      const ctx = canvas.getContext('2d')!;
+      const bg = ctx.createRadialGradient(112, 108, 10, 128, 128, 130);
+      bg.addColorStop(0, '#f8fbff');
+      bg.addColorStop(0.75, '#e2e8f6');
+      bg.addColorStop(1, '#c6d2ea');
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, 256, 256);
+      // Soft lunar maria patches
+      const patches: Array<[number, number, number, string]> = [
+        [98, 92, 34, 'rgba(155, 170, 198, 0.22)'],
+        [146, 118, 28, 'rgba(148, 163, 192, 0.2)'],
+        [120, 152, 24, 'rgba(158, 173, 200, 0.18)'],
+        [82, 138, 18, 'rgba(150, 166, 194, 0.16)'],
+        [164, 84, 15, 'rgba(160, 175, 202, 0.18)'],
+        [136, 168, 12, 'rgba(140, 156, 186, 0.16)'],
+      ];
+      for (const [cx, cy, r, col] of patches) {
+        ctx.fillStyle = col;
+        ctx.beginPath();
+        ctx.arc(cx, cy, r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      return tex;
+    };
+
+    // Luminous pure warm-white Sun disc drawn over its soft golden corona (never tone-mapped dull grey!)
     this.sunMesh = new THREE.Mesh(
-      new THREE.SphereGeometry(8.5, 16, 12),
-      new THREE.MeshBasicMaterial({ color: 0xfff8dc, fog: false })
-    );
-    this.sunHalo = new THREE.Sprite(
-      new THREE.SpriteMaterial({
-        color: 0xffd27d,
-        blending: THREE.AdditiveBlending,
-        transparent: true,
-        opacity: 0.55,
-        depthWrite: false,
+      new THREE.SphereGeometry(7.2, 32, 24),
+      new THREE.MeshBasicMaterial({
+        color: 0xfffef4,
         fog: false,
+        toneMapped: false,
+        transparent: true,
+        opacity: 1,
+        depthTest: true,
+        depthWrite: false,
       })
     );
-    this.sunHalo.scale.set(52, 52, 1);
+    this.sunMesh.renderOrder = 2;
+    this.sunHalo = new THREE.Sprite(
+      new THREE.SpriteMaterial({
+        map: makeRoundGlowTex('rgba(255,250,224,0.85)', 'rgba(255,222,138,0.34)', 'rgba(255,192,90,0.06)'),
+        blending: THREE.AdditiveBlending,
+        transparent: true,
+        opacity: 0.92,
+        depthTest: true,
+        depthWrite: false,
+        fog: false,
+        toneMapped: false,
+      })
+    );
+    this.sunHalo.scale.set(62, 62, 1);
+    this.sunHalo.renderOrder = 1;
     this.sunMesh.add(this.sunHalo);
     this.scene.add(this.sunMesh);
 
-    // Soft silver Moon disc + cool halo
+    // Luminous silver Moon disc with subtle maria craters drawn over its cool blue halo
     this.moonMesh = new THREE.Mesh(
-      new THREE.SphereGeometry(6.2, 16, 12),
-      new THREE.MeshBasicMaterial({ color: 0xe2ecff, fog: false })
-    );
-    this.moonHalo = new THREE.Sprite(
-      new THREE.SpriteMaterial({
-        color: 0x93c5fd,
-        blending: THREE.AdditiveBlending,
-        transparent: true,
-        opacity: 0.28,
-        depthWrite: false,
+      new THREE.SphereGeometry(6.0, 32, 24),
+      new THREE.MeshBasicMaterial({
+        map: makeMoonTex(),
+        color: 0xf4f8ff,
         fog: false,
+        toneMapped: false,
+        transparent: true,
+        opacity: 1,
+        depthTest: true,
+        depthWrite: false,
       })
     );
-    this.moonHalo.scale.set(34, 34, 1);
+    this.moonMesh.renderOrder = 2;
+    this.moonHalo = new THREE.Sprite(
+      new THREE.SpriteMaterial({
+        map: makeRoundGlowTex('rgba(218,232,255,0.65)', 'rgba(147,197,253,0.24)', 'rgba(110,165,245,0.04)'),
+        blending: THREE.AdditiveBlending,
+        transparent: true,
+        opacity: 0.85,
+        depthTest: true,
+        depthWrite: false,
+        fog: false,
+        toneMapped: false,
+      })
+    );
+    this.moonHalo.scale.set(38, 38, 1);
+    this.moonHalo.renderOrder = 1;
     this.moonMesh.add(this.moonHalo);
     this.scene.add(this.moonMesh);
 
@@ -3176,9 +3383,9 @@ export class GameEngine {
 
     if (this.sunMesh && this.moonMesh) {
       this.sunMesh.position.set(sunX, sunY, sunZ);
-      this.sunMesh.visible = sunElev > -0.14;
-      this.moonMesh.position.set(-sunX, -sunY, -sunZ + 40);
-      this.moonMesh.visible = sunElev < 0.08;
+      this.sunMesh.visible = sunElev > -0.06;
+      this.moonMesh.position.set(-sunX, -sunY, -sunZ);
+      this.moonMesh.visible = sunElev < -0.02;
       this.skyUniforms.uSunDir.value.set(sunX, Math.max(-18, sunY), sunZ).normalize();
     }
 
@@ -3187,20 +3394,20 @@ export class GameEngine {
     const nightFactor = THREE.MathUtils.clamp(1 - dayFactor * 1.35, 0, 1);
     const rainDim = this.weather === 'rain' ? 0.58 : this.weather === 'overcast' ? 0.74 : 1.0;
 
-    // Vivid light intensities & balanced shadows
-    this.sunLight.intensity = (0.42 + dayFactor * 2.55) * rainDim;
-    this.hemiLight.intensity = (0.38 + dayFactor * 0.78) * rainDim;
-    this.rimLight.intensity = nightFactor * 0.95 + (1 - nightFactor) * 0.65;
-    this.scene.environmentIntensity = (0.55 + dayFactor * 0.82) * (this.weather === 'rain' ? 0.82 : 1.0);
-    this.renderer.toneMappingExposure = 1.0 + dayFactor * 0.22;
+    // Vivid warm sunlit Mediterranean lighting & crisp sky-tinted shadows
+    this.sunLight.intensity = (0.42 + dayFactor * 2.95) * rainDim;
+    this.hemiLight.intensity = (0.40 + dayFactor * 0.82) * rainDim;
+    this.rimLight.intensity = nightFactor * 0.9 + (1 - nightFactor) * 0.55;
+    this.scene.environmentIntensity = (0.52 + dayFactor * 0.72) * (this.weather === 'rain' ? 0.82 : 1.0);
+    this.renderer.toneMappingExposure = 0.96 + dayFactor * 0.18;
 
-    // Rich Sky Gradient colors (Midnight Navy -> Dawn Peach -> Crisp Azure -> Amber Sunset -> Twilight)
+    // Rich Sky Gradient colors (Midnight Navy -> Dawn Peach -> Vibrant Azure -> Amber Sunset)
     const topNight = new THREE.Color(0x070d1a);
-    const topDay = new THREE.Color(this.weather === 'rain' ? 0x3b4654 : this.weather === 'overcast' ? 0x627386 : 0x2563b8);
+    const topDay = new THREE.Color(this.weather === 'rain' ? 0x3b4654 : this.weather === 'overcast' ? 0x627386 : 0x1d5ec4);
     const topSunset = new THREE.Color(0x312e6e);
 
     const horNight = new THREE.Color(0x162238);
-    const horDay = new THREE.Color(this.weather === 'rain' ? 0x5c6773 : this.weather === 'overcast' ? 0x8d9bab : 0xbfdcf7);
+    const horDay = new THREE.Color(this.weather === 'rain' ? 0x5c6773 : this.weather === 'overcast' ? 0x8d9bab : 0xc6e0fa);
     const horSunset = new THREE.Color(0xf59e56);
 
     const targetTop = topNight.clone().lerp(topDay, dayFactor).lerp(topSunset, sunsetFactor * (this.weather === 'clear' ? 0.52 : 0.2));
@@ -3210,7 +3417,7 @@ export class GameEngine {
       this.skyUniforms.uTop.value.lerp(targetTop, 0.08);
       this.skyUniforms.uHorizon.value.lerp(targetHor, 0.08);
       this.skyUniforms.uGlowColor.value.setHex(sunsetFactor > 0.35 ? 0xffae5e : 0xffe8b5);
-      this.skyUniforms.uGlowStrength.value = (0.28 + sunsetFactor * 0.55) * dayFactor * rainDim;
+      this.skyUniforms.uGlowStrength.value = (0.32 + sunsetFactor * 0.55) * dayFactor * rainDim;
     }
 
     if (dayFactor < 0.22) {
@@ -3218,13 +3425,13 @@ export class GameEngine {
     } else if (sunsetFactor > 0.35) {
       _sunColor.setHex(0xffc380);
     } else {
-      _sunColor.setHex(0xfff6e3);
+      _sunColor.setHex(0xfff0cc);
     }
     this.sunLight.color.lerp(_sunColor, 0.08);
     (this.scene.background as THREE.Color).lerp(targetHor, 0.08);
     (this.scene.fog as THREE.FogExp2).color.copy(this.scene.background as THREE.Color);
     (this.scene.fog as THREE.FogExp2).density =
-      this.weather === 'rain' ? 0.0115 : this.weather === 'overcast' ? 0.0078 : 0.0046;
+      this.weather === 'rain' ? 0.011 : this.weather === 'overcast' ? 0.0072 : 0.0036;
 
     // Fade twinkling stars & drift clouds softly
     if (this.starsPoints) {
@@ -3270,9 +3477,10 @@ export class GameEngine {
       halfW: number,
       halfL: number,
       minY: number,
-      maxY: number
+      maxY: number,
+      headClearance = PLAYER_HEAD_CLEARANCE
     ) => {
-      if (minY > PLAYER_HEAD_CLEARANCE || maxY < 0.1) return;
+      if (minY > headClearance || maxY < 0.1) return;
       const cos = Math.cos(yaw);
       const sin = Math.sin(yaw);
       const dx = bp.x - vx;
@@ -3310,6 +3518,7 @@ export class GameEngine {
     };
 
     // 1. All customer cars (parked & on lifts)
+    // Raised lift cars (>= 0.85m) allow walking freely underneath at full speed without snagging.
     for (let i = 0; i < this.orders.length; i++) {
       const v = this.orders[i].vehicle;
       const arch = VEHICLE_ARCHETYPES.find((a) => a.id === v.archetypeId) || VEHICLE_ARCHETYPES[0];
@@ -3317,9 +3526,10 @@ export class GameEngine {
       const halfL = arch.length * 0.51;
       if (v.liftIndex !== null && this.garage.lifts[v.liftIndex]) {
         const lift = this.garage.lifts[v.liftIndex];
+        if (lift.currentHeight >= 0.85) continue;
         const minY = lift.currentHeight + arch.rideHeight;
         const maxY = lift.currentHeight + arch.height + 0.3;
-        pushOutOBB(lift.x, lift.z, lift.group.rotation.y, halfW, halfL, minY, maxY);
+        pushOutOBB(lift.x, lift.z, lift.group.rotation.y, halfW, halfL, minY, maxY, PLAYER_HEAD_CLEARANCE);
       } else {
         const slot = this.garage.parkSlots[v.parkSlot % this.garage.parkSlots.length];
         pushOutOBB(slot[0], slot[1], slot[2], halfW, halfL, 0, arch.height + 0.3);

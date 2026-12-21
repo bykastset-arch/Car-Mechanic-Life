@@ -2,12 +2,13 @@ import * as THREE from 'three';
 import {
   createAsphaltTexture,
   createAtomicBannerTexture,
-  createBrickWallTexture,
   createBuildingFacadeTexture,
   createCardboardTexture,
   createDiagnosticScreenTexture,
   createDrainGrateTexture,
+  createGarageFloorThemeTexture,
   createGarageMuralTexture,
+  createGarageWallThemeTexture,
   createGrassTexture,
   createLiftDecalTexture,
   createLightGlareTexture,
@@ -17,11 +18,16 @@ import {
   createRacePosterTexture,
   createRollupDoorTexture,
   createShopStatusSignTexture,
+  createSidewalkPaverTexture,
   createSignTexture,
   createSunShaftTexture,
   createTimberTexture,
-  createWorkshopFloorTexture,
+  GarageThemeStyle,
 } from './textures';
+import muralCustomUrl from '../assets/images/garage_mural_custom_1797844084082.jpg';
+import posterRaceUrl from '../assets/images/garage_poster_race_1797844085014.jpg';
+import bannerOilUrl from '../assets/images/garage_banner_oil_1797844085216.jpg';
+import posterSafetyUrl from '../assets/images/garage_poster_safety_1797844084115.jpg';
 import { VEHICLE_ARCHETYPES } from './catalog';
 import { PedestrianSystem, TrafficObstacle, TrafficSignalState } from './PedestrianSystem';
 import { animateSeatedPerson, createSeatedPerson, SeatedPersonHandle } from './SeatedPerson';
@@ -61,7 +67,11 @@ export class GarageWorld {
   public streetLampGlares: THREE.Sprite[] = [];
   public ledGlareSprites: THREE.Sprite[] = [];
   public sunShaftMeshes: THREE.Mesh[] = [];
-  public rainPoints!: THREE.Points;
+  public rainPoints!: THREE.LineSegments;
+  private rainDrops: { x: number; y: number; z: number; speed: number }[] = [];
+  private roofZones: { xMin: number; xMax: number; zMin: number; zMax: number; y: number }[] = [];
+  private garageRoofZone = { xMin: -8.3, xMax: 8.3, zMin: -8.3, zMax: 6.3, y: 6.1 };
+  private equipShopRoofZone = { xMin: 19.2, xMax: 28.8, zMin: -7.8, zMax: 1.8, y: 5.0 };
   public trafficCars: {
     mesh: THREE.Group;
     speed: number;
@@ -105,17 +115,37 @@ export class GarageWorld {
 
   private maxAniso: number;
   private doorMat!: THREE.MeshStandardMaterial;
+  private garageWallMat!: THREE.MeshStandardMaterial;
+  private mainFloorMat!: THREE.MeshStandardMaterial;
+  private extFloorMats: THREE.MeshStandardMaterial[] = [];
+  private baySteelMat!: THREE.MeshStandardMaterial;
+  private bayDarkSteelMat!: THREE.MeshStandardMaterial;
+  private bayRoofMat!: THREE.MeshStandardMaterial;
+  private baySkylightMat!: THREE.MeshPhysicalMaterial;
+  private accentStripeMats: THREE.MeshStandardMaterial[] = [];
+  private bayLights: THREE.PointLight[] = [];
+  private liftPostMats: THREE.MeshStandardMaterial[] = [];
+  private liftArmMats: THREE.MeshStandardMaterial[] = [];
+  private wallThemeTextures = new Map<GarageThemeStyle, THREE.CanvasTexture>();
+  private floorThemeTextures = new Map<GarageThemeStyle, THREE.CanvasTexture>();
+  private currentGarageStyle: GarageThemeStyle | null = null;
+  private _trafficSnapshot: { x: number; z: number; dir: 1 | -1; len: number }[] = [];
+  private lastSignalVisualKey = '';
+  private lastBulbNight: boolean | null = null;
   private warmGlareTex!: THREE.CanvasTexture;
   private coolGlareTex!: THREE.CanvasTexture;
   private sunShaftTex!: THREE.CanvasTexture;
 
-  // Parking slot coordinates (x, z, yaw) outside the garage
+  // Parking slot coordinates (x, z, yaw) outside the garage (expanded for high-tier garages)
   public readonly parkSlots: [number, number, number][] = [
     [-8.5, 13.5, 0],
     [-3.5, 13.5, 0],
     [3.5, 13.5, 0],
     [8.5, 13.5, 0],
     [13.5, 13.5, 0],
+    [18.5, 13.5, 0],
+    [23.5, 13.5, 0],
+    [28.5, 13.5, 0],
   ];
 
   public readonly zones = {
@@ -188,13 +218,13 @@ export class GarageWorld {
     // Long continuous main avenue stretching far into the distant city horizon
     const road = new THREE.Mesh(
       new THREE.BoxGeometry(440, 0.09, 12),
-      new THREE.MeshStandardMaterial({ map: asphaltTex, roughness: 0.82, metalness: 0.06 })
+      new THREE.MeshStandardMaterial({ map: asphaltTex, roughness: 0.90, metalness: 0.03 })
     );
     road.position.set(0, -0.015, 29);
     road.receiveShadow = true;
     this.group.add(road);
 
-    const whiteMat = new THREE.MeshBasicMaterial({ color: 0xe2e8f0 });
+    const whiteMat = new THREE.MeshBasicMaterial({ color: 0xf1f5f9, transparent: true, opacity: 0.85 });
     for (let x = -204; x <= 204; x += 6) {
       const dash = new THREE.Mesh(new THREE.PlaneGeometry(2.8, 0.18), whiteMat);
       dash.rotation.x = -Math.PI / 2;
@@ -202,10 +232,17 @@ export class GarageWorld {
       this.group.add(dash);
     }
 
+    const sidewalkTex = createSidewalkPaverTexture(this.maxAniso);
+    const sidewalkMat = new THREE.MeshStandardMaterial({
+      map: sidewalkTex,
+      roughness: 0.92,
+      metalness: 0.02,
+    });
+
     // Continuous north sidewalk & curb extending far east and west
     const curb = new THREE.Mesh(
       new THREE.BoxGeometry(400, 0.14, 1.2),
-      new THREE.MeshStandardMaterial({ color: 0x737982, roughness: 0.9 })
+      new THREE.MeshStandardMaterial({ color: 0xbcae9f, roughness: 0.9 })
     );
     curb.position.set(2, 0.04, 22.8);
     curb.receiveShadow = true;
@@ -213,7 +250,7 @@ export class GarageWorld {
 
     const northFarWalk = new THREE.Mesh(
       new THREE.BoxGeometry(400, 0.1, 4.6),
-      new THREE.MeshStandardMaterial({ color: 0x868c96, roughness: 0.92, metalness: 0.03 })
+      sidewalkMat
     );
     northFarWalk.position.set(0, 0.005, 20.6);
     northFarWalk.receiveShadow = true;
@@ -222,7 +259,7 @@ export class GarageWorld {
     // Opposite city sidewalk across the road (Auto Parts Store side)
     const farSidewalk = new THREE.Mesh(
       new THREE.BoxGeometry(400, 0.11, 10.5),
-      new THREE.MeshStandardMaterial({ color: 0x8b9199, roughness: 0.92, metalness: 0.03 })
+      sidewalkMat
     );
     farSidewalk.position.set(0, 0.015, 40.3);
     farSidewalk.receiveShadow = true;
@@ -583,19 +620,34 @@ export class GarageWorld {
   }
 
   private buildGarage() {
-    const floorMaps = createWorkshopFloorTexture(this.maxAniso);
-    const wallTex = createBrickWallTexture(this.maxAniso);
+    const floorMaps = createGarageFloorThemeTexture('starter', this.maxAniso);
+    const starterWallTex = createGarageWallThemeTexture('starter', this.maxAniso);
     const timberTex = createTimberTexture(this.maxAniso);
     const rollupMaps = createRollupDoorTexture(this.maxAniso);
     const drainTex = createDrainGrateTexture(this.maxAniso);
     const boxTex = createCardboardTexture(this.maxAniso);
     const pegTex = createPegboardTexture();
 
-    const wallMat = new THREE.MeshStandardMaterial({ map: wallTex, roughness: 0.82, metalness: 0.12 });
-    const steelMat = new THREE.MeshStandardMaterial({ color: 0x454c57, metalness: 0.72, roughness: 0.42 });
-    const darkSteelMat = new THREE.MeshStandardMaterial({ color: 0x262b33, metalness: 0.78, roughness: 0.36 });
+    this.wallThemeTextures.set('starter', starterWallTex);
+    this.floorThemeTextures.set('starter', floorMaps);
+
+    const wallMat = new THREE.MeshStandardMaterial({ map: starterWallTex, roughness: 0.9, metalness: 0.04 });
+    const steelMat = new THREE.MeshStandardMaterial({ color: 0x5c4f42, metalness: 0.72, roughness: 0.42 });
+    const darkSteelMat = new THREE.MeshStandardMaterial({ color: 0x2c241d, metalness: 0.78, roughness: 0.36 });
     const timberMat = new THREE.MeshStandardMaterial({ map: timberTex, roughness: 0.86, metalness: 0.02 });
     const redMat = new THREE.MeshStandardMaterial({ color: 0xb91c1c, metalness: 0.45, roughness: 0.32 });
+    this.garageWallMat = wallMat;
+    this.baySteelMat = steelMat;
+    this.bayDarkSteelMat = darkSteelMat;
+    this.bayRoofMat = new THREE.MeshStandardMaterial({ color: 0x3b352f, roughness: 0.8, metalness: 0.22 });
+    this.baySkylightMat = new THREE.MeshPhysicalMaterial({
+      color: 0x9ca3af,
+      roughness: 0.18,
+      metalness: 0.12,
+      transparent: true,
+      opacity: 0.4,
+      side: THREE.DoubleSide,
+    });
     const whiteLineMat = new THREE.MeshBasicMaterial({
       color: 0xd8dee6,
       transparent: true,
@@ -604,18 +656,16 @@ export class GarageWorld {
       polygonOffsetFactor: -1,
     });
 
-    // Cool Slate-Gray Concrete Floor with bumpMap
-    const floor = new THREE.Mesh(
-      new THREE.BoxGeometry(16.4, 0.12, 14.4),
-      new THREE.MeshStandardMaterial({
-        map: floorMaps.map,
-        bumpMap: floorMaps.bumpMap,
-        bumpScale: 0.032,
-        roughness: 0.34,
-        metalness: 0.24,
-        envMapIntensity: 1.25,
-      })
-    );
+    // Garage floor (satin-matte epoxy/concrete — zero harsh glare hotspot!)
+    this.mainFloorMat = new THREE.MeshStandardMaterial({
+      map: floorMaps,
+      bumpMap: floorMaps,
+      bumpScale: 0.022,
+      roughness: 0.86,
+      metalness: 0.04,
+      envMapIntensity: 0.48,
+    });
+    const floor = new THREE.Mesh(new THREE.BoxGeometry(16.4, 0.12, 14.4), this.mainFloorMat);
     floor.position.set(0, -0.02, -1);
     floor.receiveShadow = true;
     this.group.add(floor);
@@ -739,32 +789,104 @@ export class GarageWorld {
       this.group.add(drum);
     });
 
-    // Wall Posters, ATOMIC Tire Banner, No Smoking Sign, Retro Mural!
-    const atomicBanner = new THREE.Mesh(
-      new THREE.PlaneGeometry(3.7, 1.3),
-      new THREE.MeshStandardMaterial({ map: createAtomicBannerTexture(), roughness: 0.45 })
-    );
-    atomicBanner.rotation.y = Math.PI / 2;
-    atomicBanner.position.set(-7.77, 4.7, -4.6);
-    this.group.add(atomicBanner);
+    // Helper: crisp brushed-steel frame + photorealistic cropped poster texture (loads asynchronously over procedural fallback)
+    const frameSteelMat = new THREE.MeshStandardMaterial({
+      color: 0x1e242c,
+      metalness: 0.72,
+      roughness: 0.36,
+    });
+    const addFramedPoster = (
+      w: number,
+      h: number,
+      x: number,
+      y: number,
+      z: number,
+      rotY: number,
+      fallbackTex: THREE.CanvasTexture,
+      imgUrl?: string,
+      crop?: { l: number; t: number; r: number; b: number },
+      rough = 0.56
+    ) => {
+      const grp = new THREE.Group();
+      grp.position.set(x, y, z);
+      grp.rotation.y = rotY;
+      const border = 0.065;
+      const backFrame = new THREE.Mesh(
+        new THREE.BoxGeometry(w + border * 2, h + border * 2, 0.036),
+        frameSteelMat
+      );
+      backFrame.position.z = -0.02;
+      grp.add(backFrame);
 
-    const racePoster = new THREE.Mesh(
-      new THREE.PlaneGeometry(2.6, 1.45),
-      new THREE.MeshStandardMaterial({ map: createRacePosterTexture(), roughness: 0.48 })
-    );
-    racePoster.rotation.y = Math.PI / 2;
-    racePoster.position.set(-7.77, 4.72, 1.0);
-    this.group.add(racePoster);
+      const mat = new THREE.MeshStandardMaterial({
+        map: fallbackTex,
+        roughness: rough,
+        metalness: 0.06,
+      });
+      const face = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat);
+      grp.add(face);
+      this.group.add(grp);
 
-    const noSmoke = new THREE.Mesh(
-      new THREE.PlaneGeometry(0.45, 0.45),
-      new THREE.MeshStandardMaterial({ map: createNoSmokingTexture(), roughness: 0.5 })
-    );
-    noSmoke.rotation.y = Math.PI / 2;
-    noSmoke.position.set(-7.77, 2.15, -1.6);
-    this.group.add(noSmoke);
+      if (imgUrl) {
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+        img.onload = () => {
+          const c = document.createElement('canvas');
+          const cl = crop?.l ?? 0;
+          const ct = crop?.t ?? 0;
+          const cr = crop?.r ?? 0;
+          const cb = crop?.b ?? 0;
+          const sx = Math.round(img.width * cl);
+          const sy = Math.round(img.height * ct);
+          const sw = Math.max(16, Math.round(img.width * (1 - cl - cr)));
+          const sh = Math.max(16, Math.round(img.height * (1 - ct - cb)));
+          c.width = Math.min(1024, sw);
+          c.height = Math.min(1024, sh);
+          const ctx = c.getContext('2d');
+          if (!ctx) return;
+          ctx.drawImage(img, sx, sy, sw, sh, 0, 0, c.width, c.height);
+          const tex = new THREE.CanvasTexture(c);
+          tex.colorSpace = THREE.SRGBColorSpace;
+          tex.anisotropy = this.maxAniso;
+          mat.map = tex;
+          mat.needsUpdate = true;
+        };
+        img.src = imgUrl;
+      }
+    };
 
-    // Back wall service door & posters
+    // High-resolution framed workshop posters & photorealistic banners
+    const atomicTex = createAtomicBannerTexture();
+    atomicTex.anisotropy = this.maxAniso;
+    addFramedPoster(3.75, 1.32, -7.76, 4.7, -4.6, Math.PI / 2, atomicTex, undefined, undefined, 0.42);
+
+    addFramedPoster(
+      2.75,
+      1.55,
+      -7.76,
+      4.72,
+      1.0,
+      Math.PI / 2,
+      createRacePosterTexture(),
+      posterRaceUrl,
+      { l: 0.01, t: 0.01, r: 0.01, b: 0.01 },
+      0.38
+    );
+
+    addFramedPoster(
+      0.56,
+      0.56,
+      -7.76,
+      2.15,
+      -1.6,
+      Math.PI / 2,
+      createNoSmokingTexture(),
+      posterSafetyUrl,
+      { l: 0.165, t: 0.16, r: 0.155, b: 0.16 },
+      0.46
+    );
+
+    // Back wall service door & banners
     const backDoor = new THREE.Mesh(
       new THREE.BoxGeometry(1.15, 2.25, 0.14),
       new THREE.MeshStandardMaterial({ color: 0x7f1d1d, roughness: 0.6, metalness: 0.2 })
@@ -773,12 +895,18 @@ export class GarageWorld {
     this.group.add(backDoor);
 
     const backBannerTex = createSignTexture('MOTOR OIL · 5W-30', 'СИНТЕТИКА · ДИАГНОСТИКА · ШИНОМОНТАЖ', '#10151d', '#38bdf8');
-    const backBanner = new THREE.Mesh(
-      new THREE.PlaneGeometry(3.6, 1.25),
-      new THREE.MeshStandardMaterial({ map: backBannerTex, roughness: 0.45 })
+    addFramedPoster(
+      3.7,
+      1.85,
+      -4.2,
+      4.65,
+      -7.75,
+      0,
+      backBannerTex,
+      bannerOilUrl,
+      { l: 0.145, t: 0.088, r: 0.145, b: 0.095 },
+      0.45
     );
-    backBanner.position.set(-4.2, 4.65, -7.76);
-    this.group.add(backBanner);
 
     // Drifting sunlit dust motes floating inside the skylight bay
     const dustCount = 260;
@@ -790,23 +918,44 @@ export class GarageWorld {
     }
     const dustGeo = new THREE.BufferGeometry();
     dustGeo.setAttribute('position', new THREE.BufferAttribute(dustPos, 3));
+    const dustCanvas = document.createElement('canvas');
+    dustCanvas.width = 32;
+    dustCanvas.height = 32;
+    const dustCtx = dustCanvas.getContext('2d');
+    if (dustCtx) {
+      const grad = dustCtx.createRadialGradient(16, 16, 1, 16, 16, 15);
+      grad.addColorStop(0, 'rgba(255, 248, 224, 1)');
+      grad.addColorStop(0.45, 'rgba(255, 245, 220, 0.65)');
+      grad.addColorStop(1, 'rgba(255, 245, 220, 0)');
+      dustCtx.fillStyle = grad;
+      dustCtx.fillRect(0, 0, 32, 32);
+    }
+    const dustTex = new THREE.CanvasTexture(dustCanvas);
     const dustMat = new THREE.PointsMaterial({
       color: 0xfff5dc,
-      size: 0.055,
+      map: dustTex,
+      size: 0.075,
       transparent: true,
-      opacity: 0.36,
+      opacity: 0.42,
+      alphaTest: 0.01,
       depthWrite: false,
     });
     const dust = new THREE.Points(dustGeo, dustMat);
     dust.name = 'workshop_dust_motes';
     this.group.add(dust);
 
-    const mural = new THREE.Mesh(
-      new THREE.PlaneGeometry(4.6, 2.3),
-      new THREE.MeshStandardMaterial({ map: createGarageMuralTexture(), roughness: 0.62 })
+    addFramedPoster(
+      4.65,
+      2.35,
+      5.2,
+      5.15,
+      -7.75,
+      0,
+      createGarageMuralTexture(),
+      muralCustomUrl,
+      { l: 0.105, t: 0.105, r: 0.105, b: 0.125 },
+      0.52
     );
-    mural.position.set(5.2, 5.2, -7.76);
-    this.group.add(mural);
 
     // Front Motorized Roll-up Garage Door
     this.doorMat = new THREE.MeshStandardMaterial({
@@ -911,15 +1060,8 @@ export class GarageWorld {
     frontGable.position.set(0, roofY, 5.85);
     this.group.add(frontGable);
 
-    // Skylight glass panels (let sun shine through & show blue sky overhead!)
-    const skylightGlassMat = new THREE.MeshPhysicalMaterial({
-      color: 0xdbeafe,
-      roughness: 0.15,
-      metalness: 0.05,
-      transparent: true,
-      opacity: 0.22,
-      side: THREE.DoubleSide,
-    });
+    // Skylight glass panels (tinted & framed so roof reads solidly overhead)
+    const skylightGlassMat = this.baySkylightMat;
     [-1, 1].forEach((side) => {
       const glassSlope = new THREE.Mesh(new THREE.PlaneGeometry(slopeLen, roofLen), skylightGlassMat);
       glassSlope.position.set(side * (halfSpan / 2), (roofY + ridgeY) / 2, -1);
@@ -1022,13 +1164,13 @@ export class GarageWorld {
       this.sunShaftMeshes.push(shaft);
     });
 
-    // Interior lights (warm workbench glow + bright overhead fill)
-    const mainBayLight = new THREE.PointLight(0xfff7eb, 24, 24, 1.4);
+    // Interior lights (balanced warm glow without harsh specular blowout on floor)
+    const mainBayLight = new THREE.PointLight(0xfff4e0, 14, 24, 1.7);
     mainBayLight.position.set(-0.5, 4.7, -1.2);
     this.group.add(mainBayLight);
     this.studioLedLights.push(mainBayLight);
 
-    const loftWorkLight = new THREE.PointLight(0xffe8c2, 16, 12, 1.5);
+    const loftWorkLight = new THREE.PointLight(0xffe4b8, 11, 12, 1.75);
     loftWorkLight.position.set(6.0, 2.5, -2.5);
     this.group.add(loftWorkLight);
     this.studioLedLights.push(loftWorkLight);
@@ -1100,7 +1242,6 @@ export class GarageWorld {
       const box = new THREE.Mesh(new THREE.BoxGeometry(bw, bh, bd), boxMat);
       box.position.set(bx, by, bz);
       box.rotation.y = ((i * 7) % 5 - 2) * 0.08;
-      box.castShadow = true;
       box.receiveShadow = true;
       loftGroup.add(box);
     });
@@ -1121,14 +1262,72 @@ export class GarageWorld {
     const benchLeg = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.86, 0.15), darkSteelMat);
     benchLeg.position.set(0, 0.43, -1.2);
     bench.add(benchLeg);
-    // Pegboard with hanging tools above bench
-    const pegboard = new THREE.Mesh(
-      new THREE.PlaneGeometry(2.8, 1.1),
-      new THREE.MeshStandardMaterial({ map: pegTex, roughness: 0.7 })
+    // Double-sided 3D framed pegboard bolted to the back edge of the workbench (visible from all 360°)
+    const pegGroup = new THREE.Group();
+    pegGroup.position.set(0.48, 0, 0);
+    pegGroup.rotation.y = -Math.PI / 2;
+
+    const pegMat = new THREE.MeshStandardMaterial({
+      map: pegTex,
+      color: 0xe6ebf0,
+      roughness: 0.62,
+      metalness: 0.22,
+    });
+    const pegPanel = new THREE.Mesh(
+      new THREE.BoxGeometry(2.8, 1.1, 0.05),
+      [darkSteelMat, darkSteelMat, darkSteelMat, darkSteelMat, pegMat, pegMat]
     );
-    pegboard.rotation.y = -Math.PI / 2;
-    pegboard.position.set(0.75, 1.65, 0);
-    bench.add(pegboard);
+    pegPanel.position.set(0, 1.66, 0);
+    pegPanel.castShadow = true;
+    pegPanel.receiveShadow = true;
+    pegGroup.add(pegPanel);
+
+    // Outer steel frame enclosing all 4 edges so the board has real depth from every angle
+    const frameTop = new THREE.Mesh(new THREE.BoxGeometry(2.92, 0.065, 0.085), darkSteelMat);
+    frameTop.position.set(0, 2.24, 0);
+    frameTop.castShadow = true;
+    pegGroup.add(frameTop);
+
+    const frameBot = new THREE.Mesh(new THREE.BoxGeometry(2.92, 0.065, 0.085), darkSteelMat);
+    frameBot.position.set(0, 1.08, 0);
+    frameBot.castShadow = true;
+    pegGroup.add(frameBot);
+
+    [-1.43, 1.43].forEach((fx) => {
+      const frameSide = new THREE.Mesh(new THREE.BoxGeometry(0.065, 1.1, 0.085), darkSteelMat);
+      frameSide.position.set(fx, 1.66, 0);
+      frameSide.castShadow = true;
+      pegGroup.add(frameSide);
+    });
+
+    // Small double-sided tool tray lip along the bottom edge
+    const pegTray = new THREE.Mesh(new THREE.BoxGeometry(2.76, 0.03, 0.16), darkSteelMat);
+    pegTray.position.set(0, 1.1, 0);
+    pegTray.receiveShadow = true;
+    pegGroup.add(pegTray);
+
+    // Sturdy vertical steel stanchion legs & bolted flanges anchored into the bench top (y = 0.97)
+    [-1.18, 1.18].forEach((lx) => {
+      const post = new THREE.Mesh(new THREE.BoxGeometry(0.07, 1.3, 0.075), darkSteelMat);
+      post.position.set(lx, 1.62, 0);
+      post.castShadow = true;
+      pegGroup.add(post);
+
+      const flange = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.03, 0.2), darkSteelMat);
+      flange.position.set(lx, 0.985, 0);
+      flange.receiveShadow = true;
+      pegGroup.add(flange);
+    });
+
+    bench.add(pegGroup);
+
+    this.registerInteractive(
+      pegPanel,
+      'workbench',
+      'Рабочий стол и верстак',
+      'Инструменты и расходники',
+      'E / ЛКМ — открыть инвентарь'
+    );
     this.registerInteractive(
       benchCabinet,
       'workbench',
@@ -1284,10 +1483,15 @@ export class GarageWorld {
       const g = new THREE.Group();
       g.visible = false;
 
-      const extFloor = new THREE.Mesh(
-        new THREE.BoxGeometry(bayWidth, 0.12, 14.4),
-        new THREE.MeshStandardMaterial({ map: floorMaps.map, bumpMap: floorMaps.bumpMap, bumpScale: 0.035, roughness: 0.52, metalness: 0.14 })
-      );
+      const extFloorMat = new THREE.MeshStandardMaterial({
+        map: floorMaps,
+        bumpMap: floorMaps,
+        bumpScale: 0.028,
+        roughness: 0.68,
+        metalness: 0.08,
+      });
+      this.extFloorMats.push(extFloorMat);
+      const extFloor = new THREE.Mesh(new THREE.BoxGeometry(bayWidth, 0.12, 14.4), extFloorMat);
       extFloor.position.set(bayCenterX, -0.02, -1);
       extFloor.receiveShadow = true;
       g.add(extFloor);
@@ -1365,36 +1569,51 @@ export class GarageWorld {
       g.add(baySign);
 
       // Accent stripe along back interior wall
+      const accentMat = new THREE.MeshStandardMaterial({
+        color: accentHex,
+        emissive: accentHex,
+        emissiveIntensity: 0.55,
+      });
+      this.accentStripeMats.push(accentMat);
       const accentStrip = new THREE.Mesh(
-        new THREE.BoxGeometry(bayWidth - 0.1, 0.16, 0.08),
-        new THREE.MeshStandardMaterial({ color: accentHex, emissive: accentHex, emissiveIntensity: 0.45 })
+        new THREE.BoxGeometry(bayWidth - 0.1, 0.18, 0.08),
+        accentMat
       );
       accentStrip.position.set(bayCenterX, 3.6, -7.76);
       g.add(accentStrip);
 
-      // Roof deck with skylight center band & steel tie beams
-      const extRoofL = new THREE.Mesh(
-        new THREE.BoxGeometry(bayWidth + 0.15, 0.32, 4.6),
-        new THREE.MeshStandardMaterial({ color: 0x383f4a, roughness: 0.8 })
-      );
+      // Roof deck with framed skylight atrium, mullions, rafters & front parapet fascia
+      const extRoofL = new THREE.Mesh(new THREE.BoxGeometry(bayWidth + 0.15, 0.34, 4.6), this.bayRoofMat);
       extRoofL.position.set(bayCenterX, 5.92, -5.8);
       g.add(extRoofL);
-      const extRoofF = new THREE.Mesh(
-        new THREE.BoxGeometry(bayWidth + 0.15, 0.32, 4.6),
-        new THREE.MeshStandardMaterial({ color: 0x383f4a, roughness: 0.8 })
-      );
+      const extRoofF = new THREE.Mesh(new THREE.BoxGeometry(bayWidth + 0.15, 0.34, 4.6), this.bayRoofMat);
       extRoofF.position.set(bayCenterX, 5.92, 3.8);
       g.add(extRoofF);
+      // Front & rear fascia cap trim for a finished roofline silhouette
+      const frontFascia = new THREE.Mesh(new THREE.BoxGeometry(bayWidth + 0.18, 0.36, 0.24), darkSteelMat);
+      frontFascia.position.set(bayCenterX, 5.98, 6.18);
+      g.add(frontFascia);
       const extSkylight = new THREE.Mesh(
         new THREE.PlaneGeometry(bayWidth, 5.2),
-        new THREE.MeshPhysicalMaterial({ color: 0xdbeafe, roughness: 0.16, transparent: true, opacity: 0.22, side: THREE.DoubleSide })
+        this.baySkylightMat
       );
       extSkylight.rotation.x = -Math.PI / 2;
       extSkylight.position.set(bayCenterX, 5.88, -1.0);
       g.add(extSkylight);
+      // Longitudinal & transverse mullions so ceiling lights clearly mount to a framed roof
+      [-2.2, 0, 2.2].forEach((mx) => {
+        const rafter = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.18, 5.4), darkSteelMat);
+        rafter.position.set(bayCenterX + mx, 5.82, -1.0);
+        g.add(rafter);
+      });
+      [-2.6, -1.0, 0.6].forEach((mz) => {
+        const purlin = new THREE.Mesh(new THREE.BoxGeometry(bayWidth, 0.12, 0.12), steelMat);
+        purlin.position.set(bayCenterX, 5.84, mz);
+        g.add(purlin);
+      });
       [-6.2, -1.2, 3.6].forEach((tz) => {
-        const beam = new THREE.Mesh(new THREE.BoxGeometry(bayWidth, 0.2, 0.18), steelMat);
-        beam.position.set(bayCenterX, 5.75, tz);
+        const beam = new THREE.Mesh(new THREE.BoxGeometry(bayWidth, 0.22, 0.18), steelMat);
+        beam.position.set(bayCenterX, 5.72, tz);
         beam.castShadow = true;
         g.add(beam);
       });
@@ -1441,18 +1660,44 @@ export class GarageWorld {
       bayShaft.rotation.y = 0.2;
       g.add(bayShaft);
       this.sunShaftMeshes.push(bayShaft);
-      const bayLight = new THREE.PointLight(0xf0f9ff, 22, 18, 1.4);
+      const bayLight = new THREE.PointLight(0xf3f7ff, 13, 18, 1.7);
       bayLight.position.set(bayCenterX, 4.7, -1.2);
+      bayLight.visible = false;
       g.add(bayLight);
       this.studioLedLights.push(bayLight);
+      this.bayLights.push(bayLight);
 
-      // Spare tire rack on back wall
+      // Spare tire rack on back wall (grounded with steel legs, cradle rails & wall brackets)
       const rack = new THREE.Group();
       rack.position.set(bayCenterX - 1.3, 0, -7.2);
       const rackMat = new THREE.MeshStandardMaterial({ color: 0x374151, metalness: 0.6, roughness: 0.5 });
-      const rackBar = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.08, 0.45), rackMat);
-      rackBar.position.y = 0.85;
-      rack.add(rackBar);
+      const rackBarF = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.06, 0.06), rackMat);
+      rackBarF.position.set(0, 0.85, 0.19);
+      rackBarF.castShadow = true;
+      rack.add(rackBarF);
+      const rackBarB = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.06, 0.06), rackMat);
+      rackBarB.position.set(0, 0.85, -0.19);
+      rackBarB.castShadow = true;
+      rack.add(rackBarB);
+      const rackDeck = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.03, 0.42), rackMat);
+      rackDeck.position.set(0, 0.83, 0);
+      rack.add(rackDeck);
+      // Four vertical legs grounded to the garage floor + side retention rails
+      [[-1.07, -0.19], [1.07, -0.19], [-1.07, 0.19], [1.07, 0.19]].forEach(([lx, lz]) => {
+        const leg = new THREE.Mesh(new THREE.BoxGeometry(0.06, 1.28, 0.06), rackMat);
+        leg.position.set(lx, 0.64, lz);
+        leg.castShadow = true;
+        rack.add(leg);
+      });
+      [-1.07, 1.07].forEach((sx) => {
+        const sideCross = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.05, 0.44), rackMat);
+        sideCross.position.set(sx, 1.25, 0);
+        rack.add(sideCross);
+        // Wall anchor bracket connecting back posts to back wall (z = -7.78)
+        const bracket = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.06, 0.42), rackMat);
+        bracket.position.set(sx, 1.08, -0.4);
+        rack.add(bracket);
+      });
       for (let t = 0; t < 4; t++) {
         const tire = new THREE.Mesh(
           new THREE.TorusGeometry(0.28, 0.11, 8, 16),
@@ -1460,11 +1705,12 @@ export class GarageWorld {
         );
         tire.rotation.y = Math.PI / 2;
         tire.position.set(-0.75 + t * 0.5, 1.15, 0);
+        tire.castShadow = true;
         rack.add(tire);
       }
       g.add(rack);
 
-      // Tool cabinet beside bay
+      // Tool cabinet beside bay (grounded on 4 caster wheels)
       const extCart = new THREE.Mesh(
         new THREE.BoxGeometry(0.95, 0.92, 0.54),
         new THREE.MeshStandardMaterial({ color: cartColor, metalness: 0.48, roughness: 0.34 })
@@ -1472,6 +1718,13 @@ export class GarageWorld {
       extCart.position.set(bayCenterX + 1.8, 0.52, -6.9);
       extCart.castShadow = true;
       g.add(extCart);
+      const wheelMat = new THREE.MeshStandardMaterial({ color: 0x1a1e24, roughness: 0.85 });
+      [[-0.38, -0.2], [0.38, -0.2], [-0.38, 0.2], [0.38, 0.2]].forEach(([wx, wz]) => {
+        const caster = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.04, 10), wheelMat);
+        caster.rotation.x = Math.PI / 2;
+        caster.position.set(bayCenterX + 1.8 + wx, 0.055, -6.9 + wz);
+        g.add(caster);
+      });
 
       // Overhead bay number plaque on back wall
       const numTex = createSignTexture(`БОКС #${bayNumber}`, 'ПОДЪЁМНИК ДЛЯ МЕХАНИКА', '#111827', accentHex);
@@ -1527,6 +1780,8 @@ export class GarageWorld {
       metalness: 0.42,
       roughness: 0.34,
     });
+    this.liftPostMats.push(yellowPostMat);
+    this.liftArmMats.push(yellowArmMat);
     const darkMat = new THREE.MeshStandardMaterial({ color: 0x1a1e24, metalness: 0.68, roughness: 0.46 });
     const motorMat = new THREE.MeshStandardMaterial({ color: 0xd1d5db, metalness: 0.8, roughness: 0.28 });
 
@@ -1805,15 +2060,10 @@ export class GarageWorld {
         parent.add(barrel);
       }
 
-      // Soft warm storefront light at night + glare halo
-      const light = new THREE.PointLight(0xffe9b5, 0, 14, 1.6);
-      light.position.set(0, 2.7, 5.9);
-      parent.add(light);
-      this.streetLights.push(light);
-
+      // Emissive storefront glare halo (avoid extra distant PointLight shaders for FPS)
       const halo = new THREE.Sprite(
         new THREE.SpriteMaterial({
-          map: isWarehouse ? this.coolGlareTex : this.coolGlareTex,
+          map: this.coolGlareTex,
           color: accentHex,
           blending: THREE.AdditiveBlending,
           transparent: true,
@@ -2078,20 +2328,20 @@ export class GarageWorld {
   }
 
   private buildCityAndFoliage() {
-    // Rich diverse architectural palettes (12 distinct building facades!)
+    // Sun-washed Mediterranean & European street palettes inspired by cnic.png!
     const facadeSpecs: [string, string, number, number][] = [
-      ['#3b4b5e', '#526780', 7, 4], // 0: Modern slate blue
-      ['#8a4f41', '#b56e5c', 6, 4], // 1: Terracotta brick
-      ['#d6c7b2', '#ede4d8', 5, 4], // 2: Warm cream stucco
-      ['#567367', '#759688', 6, 4], // 3: Sage mint plaster
-      ['#5b728f', '#8299b5', 7, 5], // 4: Dusty pastel blue
-      ['#c29b5b', '#e0be82', 6, 4], // 5: Sunny ochre / sand
-      ['#2d3542', '#475569', 9, 5], // 6: Graphite glass tower
-      ['#6b3940', '#8f525b', 6, 4], // 7: Burgundy clinker brick
-      ['#cfa58e', '#e8cab8', 5, 4], // 8: Soft peach residential
-      ['#32606e', '#4c8291', 8, 5], // 9: Steel teal office
-      ['#8f8679', '#b3aa9c', 6, 4], // 10: Warm stone loft
-      ['#444c59', '#616c7d', 8, 4], // 11: Urban charcoal tower
+      ['#d97a26', '#f2b872', 5, 4], // 0: Vibrant warm ochre orange
+      ['#c95c48', '#e6927c', 5, 4], // 1: Terracotta clay red
+      ['#ebe3d5', '#fffaf0', 5, 4], // 2: Crisp Mediterranean white stucco
+      ['#789c4d', '#a6c478', 5, 4], // 3: Sunlit olive lime green
+      ['#d97589', '#f2adc0', 5, 4], // 4: Dusty coral rose pink
+      ['#e3a65f', '#f5cfa0', 6, 4], // 5: Warm golden apricot sand
+      ['#327a82', '#61a8b0', 6, 4], // 6: Coastal Mediterranean teal
+      ['#b84f4a', '#de8682', 6, 4], // 7: Sun-baked crimson brick
+      ['#dba484', '#f2ccb3', 5, 4], // 8: Soft peach plaster
+      ['#49739c', '#7ea3c9', 6, 4], // 9: Bright Aegean slate blue
+      ['#c79e63', '#e8ca9b', 6, 4], // 10: Honey limestone
+      ['#ede9e1', '#d6cdc0', 6, 4], // 11: Warm ivory villa
     ];
     const facadeMats = facadeSpecs.map(([base, trim, r, c]) => {
       const tex = createBuildingFacadeTexture(base, trim, r, c, true);
@@ -2099,9 +2349,9 @@ export class GarageWorld {
         map: tex,
         emissive: 0x1e293b,
         emissiveMap: tex,
-        emissiveIntensity: 0.28,
-        roughness: 0.74,
-        metalness: 0.14,
+        emissiveIntensity: 0.14,
+        roughness: 0.88,
+        metalness: 0.04,
       });
     });
     const balconyPanelColors = [
@@ -2183,6 +2433,14 @@ export class GarageWorld {
     ];
 
     cityBuildings.forEach(([x, z, w, h, d, mIdx], idx) => {
+      // Register every building footprint as a rain-blocking roof
+      this.roofZones.push({
+        xMin: x - w * 0.5 - 0.35,
+        xMax: x + w * 0.5 + 0.35,
+        zMin: z - d * 0.5 - 0.35,
+        zMax: z + d * 0.5 + 0.35,
+        y: h + 0.5,
+      });
       const bGroup = new THREE.Group();
       bGroup.position.set(x, -0.05, z);
 
@@ -3000,7 +3258,7 @@ export class GarageWorld {
         dummy.scale.set(rad * s * 1.05, rad * s * 0.88, rad * s);
         dummy.updateMatrix();
         crowns.setMatrixAt(i * 5 + pi, dummy.matrix);
-        color.setHSL(baseHue, 0.38 + (pi === 4 ? 0.05 : 0), Math.min(0.46, 0.28 + (i % 3) * 0.03 + lightDelta));
+        color.setHSL(baseHue, 0.44 + (pi === 4 ? 0.06 : 0), Math.min(0.48, 0.30 + (i % 3) * 0.03 + lightDelta));
         crowns.setColorAt(i * 5 + pi, color);
       });
     });
@@ -3008,6 +3266,24 @@ export class GarageWorld {
     branches.computeBoundingSphere();
     crowns.computeBoundingSphere();
     this.group.add(trunks, branches, crowns);
+
+    // Subtle overhead street power cables spanning across ул. Центральная (matching cnic.png!)
+    const cableMat = new THREE.LineBasicMaterial({ color: 0x1f2937, transparent: true, opacity: 0.65 });
+    [-46, -24, 18, 42].forEach((cx) => {
+      [-0.25, 0.25].forEach((ox) => {
+        const pts: THREE.Vector3[] = [];
+        const p0 = new THREE.Vector3(cx + ox, 9.6, 17);
+        const p1 = new THREE.Vector3(cx + ox + 1.2, 10.2, 41);
+        for (let s = 0; s <= 12; s++) {
+          const t = s / 12;
+          const v = new THREE.Vector3().lerpVectors(p0, p1, t);
+          v.y -= Math.sin(t * Math.PI) * 1.1;
+          pts.push(v);
+        }
+        const geo = new THREE.BufferGeometry().setFromPoints(pts);
+        this.group.add(new THREE.Line(geo, cableMat));
+      });
+    });
 
     // Spawn walking male & female pedestrians strolling along sidewalks & crosswalk
     this.pedestrians = new PedestrianSystem();
@@ -3019,7 +3295,7 @@ export class GarageWorld {
     const addLamp = (lx: number, lz: number, dirZ: 1 | -1) => {
       const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.12, 6.2, 8), poleMat);
       pole.position.set(lx, 3.1, lz);
-      pole.castShadow = true;
+      pole.castShadow = Math.abs(lx) <= 32;
       this.group.add(pole);
 
       const arm = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.1, 1.4), poleMat);
@@ -3034,10 +3310,13 @@ export class GarageWorld {
       this.group.add(bulb);
       this.streetLampBulbs.push(bulb);
 
-      const light = new THREE.PointLight(0xffdfb0, 0, 22, 1.5);
-      light.position.set(lx, 5.6, lz + dirZ * 1.2);
-      this.group.add(light);
-      this.streetLights.push(light);
+      // Keep real PointLights only on the 4 hero lamps near the garage & crosswalk to cut GPU shader cost
+      if (Math.abs(lx) <= 14) {
+        const light = new THREE.PointLight(0xffdfb0, 0, 26, 1.4);
+        light.position.set(lx, 5.6, lz + dirZ * 1.2);
+        this.group.add(light);
+        this.streetLights.push(light);
+      }
 
       const lampHalo = new THREE.Sprite(
         new THREE.SpriteMaterial({
@@ -3323,25 +3602,69 @@ export class GarageWorld {
     });
   }
 
+  private getRoofHeightAt(x: number, z: number): number {
+    // Active garage roof (tracks expansions dynamically)
+    const g = this.garageRoofZone;
+    if (x >= g.xMin && x <= g.xMax && z >= g.zMin && z <= g.zMax) {
+      return x <= 8.2 ? 8.1 : g.y;
+    }
+    // Movable equipment shop roof
+    const e = this.equipShopRoofZone;
+    if (x >= e.xMin && x <= e.xMax && z >= e.zMin && z <= e.zMax) {
+      return e.y;
+    }
+    let maxRoof = 0;
+    for (let i = 0; i < this.roofZones.length; i++) {
+      const rz = this.roofZones[i];
+      if (x >= rz.xMin && x <= rz.xMax && z >= rz.zMin && z <= rz.zMax && rz.y > maxRoof) {
+        maxRoof = rz.y;
+      }
+    }
+    return maxRoof;
+  }
+
   private buildRain() {
-    const count = 900;
-    const positions = new Float32Array(count * 3);
+    // Fixed roofs: warehouse, Auto Parts Store (+ awning), and all 6 street shops (+ awnings)
+    this.roofZones.push(
+      { xMin: -25.9, xMax: -16.1, zMin: -7.9, zMax: 2.1, y: 5.0 }, // Warehouse
+      { xMin: -7.6, xMax: 7.6, zMin: 40.3, zMax: 51.3, y: 5.6 }, // Auto Parts Store
+      { xMin: -28.9, xMax: -17.1, zMin: 38.9, zMax: 44.5, y: 4.5 }, // Cafe
+      { xMin: 17.1, xMax: 28.9, zMin: 38.9, zMax: 44.5, y: 4.5 }, // Tire shop
+      { xMin: -62.1, xMax: -49.9, zMin: 37.9, zMax: 43.5, y: 4.5 }, // Mini-market
+      { xMin: 49.9, xMax: 62.1, zMin: 37.9, zMax: 43.5, y: 4.5 }, // Car wash
+      { xMin: -65.8, xMax: -54.2, zMin: 15.8, zMax: 21.5, y: 4.5 }, // Pizzeria
+      { xMin: 56.5, xMax: 67.5, zMin: 15.8, zMax: 21.5, y: 4.5 } // Detailing
+    );
+
+    const count = 1100;
+    const positions = new Float32Array(count * 6);
+    this.rainDrops = [];
     for (let i = 0; i < count; i++) {
-      positions[i * 3] = (Math.random() - 0.5) * 80;
-      positions[i * 3 + 1] = Math.random() * 22;
-      positions[i * 3 + 2] = (Math.random() - 0.5) * 70 + 8;
+      const x = -52 + Math.random() * 124;
+      const z = -18 + Math.random() * 76;
+      const roofY = this.getRoofHeightAt(x, z);
+      const y = roofY + 0.8 + Math.random() * Math.max(4, 23 - roofY);
+      const speed = 19 + Math.random() * 7;
+      this.rainDrops.push({ x, y, z, speed });
+      const idx = i * 6;
+      positions[idx] = x;
+      positions[idx + 1] = y;
+      positions[idx + 2] = z;
+      positions[idx + 3] = x + 0.04;
+      positions[idx + 4] = y - 0.82;
+      positions[idx + 5] = z;
     }
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-    const mat = new THREE.PointsMaterial({
-      color: 0xa5c9ff,
-      size: 0.12,
+    const mat = new THREE.LineBasicMaterial({
+      color: 0xaed4ff,
       transparent: true,
-      opacity: 0.55,
+      opacity: 0.48,
       depthWrite: false,
     });
-    this.rainPoints = new THREE.Points(geo, mat);
+    this.rainPoints = new THREE.LineSegments(geo, mat);
     this.rainPoints.visible = false;
+    this.rainPoints.frustumCulled = false;
     this.group.add(this.rainPoints);
   }
 
@@ -3354,35 +3677,199 @@ export class GarageWorld {
     this.bay3Group.visible = showBay3;
     this.bay4Group.visible = showBay4;
     this.bay5Group.visible = showBay5;
-    this.rightWall.position.x = showBay5 ? 32.8 : showBay4 ? 26.6 : showBay3 ? 20.4 : showBay2 ? 14.2 : 8;
+    const eastWall = showBay5 ? 32.8 : showBay4 ? 26.6 : showBay3 ? 20.4 : showBay2 ? 14.2 : 8;
+    this.rightWall.position.x = eastWall;
+    this.garageRoofZone.xMax = eastWall + 0.3;
     if (this.lifts[1]) this.lifts[1].group.visible = showBay2;
     if (this.lifts[2]) this.lifts[2].group.visible = showBay3;
     if (this.lifts[3]) this.lifts[3].group.visible = showBay4;
     if (this.lifts[4]) this.lifts[4].group.visible = showBay5;
+    // Hide unused bay PointLights so WebGL evaluates fewer active lights
+    [showBay2, showBay3, showBay4, showBay5].forEach((vis, i) => {
+      if (this.bayLights[i]) this.bayLights[i].visible = vis;
+    });
     const shopX = showBay5 ? 40.2 : showBay4 ? 34.4 : showBay3 ? 28.5 : 24;
     if (this.equipmentShopGroup) {
       this.equipmentShopGroup.position.x = shopX;
     }
+    this.equipShopRoofZone.xMin = shopX - 4.9;
+    this.equipShopRoofZone.xMax = shopX + 4.9;
     this.zones.shop.x = shopX;
   }
 
-  public setExpanded(expanded: boolean) {
-    this.setGarageTier(expanded ? 2 : 1);
-  }
+  public setGarageTheme(garageId: string, liftCount: number) {
+    this.setGarageTier(liftCount);
+    const styleMap: Record<string, GarageThemeStyle> = {
+      garage_starter: 'starter',
+      garage_double: 'double',
+      garage_pro: 'pro',
+      garage_tuning: 'tuning',
+      garage_empire: 'empire',
+    };
+    const style: GarageThemeStyle = styleMap[garageId] || 'starter';
+    if (style === this.currentGarageStyle) return;
+    this.currentGarageStyle = style;
 
-  public setSecondLiftUnlocked(unlocked: boolean) {
-    if (this.lifts[1]) {
-      this.lifts[1].group.visible = unlocked;
+    let wallTex = this.wallThemeTextures.get(style);
+    if (!wallTex) {
+      wallTex = createGarageWallThemeTexture(style, this.maxAniso);
+      this.wallThemeTextures.set(style, wallTex);
     }
+    let floorMaps = this.floorThemeTextures.get(style);
+    if (!floorMaps) {
+      floorMaps = createGarageFloorThemeTexture(style, this.maxAniso);
+      this.floorThemeTextures.set(style, floorMaps);
+    }
+
+    const themeSpec: Record<
+      GarageThemeStyle,
+      {
+        doorTint: number;
+        steel: number;
+        darkSteel: number;
+        roof: number;
+        skylight: number;
+        skylightOpacity: number;
+        floorRough: number;
+        floorMetal: number;
+        wallRough: number;
+        wallMetal: number;
+        liftPost: number;
+        liftArm: number;
+        ledColor: number;
+        accent: number;
+      }
+    > = {
+      starter: {
+        doorTint: 0xd6cfc2,
+        steel: 0x5c4f42,
+        darkSteel: 0x2c241d,
+        roof: 0x3b352f,
+        skylight: 0x9ca3af,
+        skylightOpacity: 0.4,
+        floorRough: 0.88,
+        floorMetal: 0.03,
+        wallRough: 0.92,
+        wallMetal: 0.03,
+        liftPost: 0xeab308,
+        liftArm: 0xca8a04,
+        ledColor: 0xffd399,
+        accent: 0xf59e0b,
+      },
+      double: {
+        doorTint: 0xcbd5e1,
+        steel: 0x475569,
+        darkSteel: 0x1e293b,
+        roof: 0x334155,
+        skylight: 0x94a3b8,
+        skylightOpacity: 0.44,
+        floorRough: 0.82,
+        floorMetal: 0.05,
+        wallRough: 0.84,
+        wallMetal: 0.08,
+        liftPost: 0x38bdf8,
+        liftArm: 0x0284c7,
+        ledColor: 0xf1f5f9,
+        accent: 0x38bdf8,
+      },
+      pro: {
+        doorTint: 0xe2e8f0,
+        steel: 0x334155,
+        darkSteel: 0x0f172a,
+        roof: 0x1f2937,
+        skylight: 0x64748b,
+        skylightOpacity: 0.46,
+        floorRough: 0.76,
+        floorMetal: 0.06,
+        wallRough: 0.72,
+        wallMetal: 0.14,
+        liftPost: 0x10b981,
+        liftArm: 0x059669,
+        ledColor: 0xe8fff6,
+        accent: 0x10b981,
+      },
+      tuning: {
+        doorTint: 0x334155,
+        steel: 0x1f2937,
+        darkSteel: 0x0b0f17,
+        roof: 0x111827,
+        skylight: 0x475569,
+        skylightOpacity: 0.52,
+        floorRough: 0.74,
+        floorMetal: 0.07,
+        wallRough: 0.62,
+        wallMetal: 0.18,
+        liftPost: 0xf43f5e,
+        liftArm: 0xbe123c,
+        ledColor: 0xffe4e6,
+        accent: 0xf43f5e,
+      },
+      empire: {
+        doorTint: 0x1e1b2e,
+        steel: 0x312e81,
+        darkSteel: 0x09090b,
+        roof: 0x12101d,
+        skylight: 0x6366f1,
+        skylightOpacity: 0.48,
+        floorRough: 0.68,
+        floorMetal: 0.09,
+        wallRough: 0.54,
+        wallMetal: 0.22,
+        liftPost: 0xa855f7,
+        liftArm: 0xd97706,
+        ledColor: 0xf3e8ff,
+        accent: 0xa855f7,
+      },
+    };
+
+    const spec = themeSpec[style];
+    this.garageWallMat.map = wallTex;
+    this.garageWallMat.roughness = spec.wallRough;
+    this.garageWallMat.metalness = spec.wallMetal;
+    this.garageWallMat.needsUpdate = true;
+
+    this.mainFloorMat.map = floorMaps;
+    this.mainFloorMat.bumpMap = floorMaps;
+    this.mainFloorMat.roughness = spec.floorRough;
+    this.mainFloorMat.metalness = spec.floorMetal;
+    this.mainFloorMat.needsUpdate = true;
+
+    this.extFloorMats.forEach((fm) => {
+      fm.map = floorMaps;
+      fm.bumpMap = floorMaps;
+      fm.roughness = spec.floorRough;
+      fm.metalness = spec.floorMetal;
+      fm.needsUpdate = true;
+    });
+
+    this.doorMat.color.setHex(spec.doorTint);
+    this.baySteelMat.color.setHex(spec.steel);
+    this.bayDarkSteelMat.color.setHex(spec.darkSteel);
+    this.bayRoofMat.color.setHex(spec.roof);
+    this.baySkylightMat.color.setHex(spec.skylight);
+    this.baySkylightMat.opacity = spec.skylightOpacity;
+
+    this.liftPostMats.forEach((m) => m.color.setHex(spec.liftPost));
+    this.liftArmMats.forEach((m) => m.color.setHex(spec.liftArm));
+    this.accentStripeMats.forEach((m) => {
+      m.color.setHex(spec.accent);
+      m.emissive.setHex(spec.accent);
+      m.emissiveIntensity = style === 'empire' ? 0.95 : style === 'tuning' ? 0.8 : 0.55;
+    });
+    this.studioLedLights.forEach((l) => l.color.setHex(spec.ledColor));
+    this.studioLedStrips.forEach((s) => {
+      (s.material as THREE.MeshStandardMaterial).emissive.setHex(spec.ledColor);
+    });
   }
 
   public setLedUpgrade(upgraded: boolean) {
     this.studioLedLights.forEach((l) => {
-      l.intensity = upgraded ? 38 : 24;
+      l.intensity = upgraded ? 18 : 13;
+      l.decay = 1.75;
     });
     this.studioLedStrips.forEach((s) => {
       const m = s.material as THREE.MeshStandardMaterial;
-      m.emissiveIntensity = upgraded ? 2.6 : 1.65;
+      m.emissiveIntensity = upgraded ? 2.0 : 1.45;
     });
   }
 
@@ -3423,8 +3910,11 @@ export class GarageWorld {
 
     const dustObj = this.group.getObjectByName('workshop_dust_motes') as THREE.Points | undefined;
     if (dustObj) {
-      dustObj.rotation.y += dt * 0.025;
-      dustObj.position.y = Math.sin(performance.now() * 0.0004) * 0.15;
+      dustObj.visible = weather !== 'rain' && !isNight;
+      if (dustObj.visible) {
+        dustObj.rotation.y += dt * 0.025;
+        dustObj.position.y = Math.sin(performance.now() * 0.0004) * 0.15;
+      }
     }
 
     // Authentic synchronized Russian traffic signal cycle
@@ -3461,16 +3951,20 @@ export class GarageWorld {
       (this.signalState === 'ped_blink' && Math.floor(occTime * 5.2) % 2 === 0);
     const pedRedOn = !pedGreenOn && this.signalState !== 'ped_blink';
 
-    const glowBoost = isNight ? 3.0 : 2.1;
-    const glareOp = isNight ? 0.85 : 0.42;
-    this.signalLensMats.red.forEach((m) => (m.emissiveIntensity = redOn ? glowBoost : 0.06));
-    this.signalLensMats.yellow.forEach((m) => (m.emissiveIntensity = yellowOn ? glowBoost : 0.06));
-    this.signalLensMats.green.forEach((m) => (m.emissiveIntensity = greenOn ? glowBoost : 0.06));
-    this.signalLensMats.redGlares.forEach((s) => ((s.material as THREE.SpriteMaterial).opacity = redOn ? glareOp : 0));
-    this.signalLensMats.yellowGlares.forEach((s) => ((s.material as THREE.SpriteMaterial).opacity = yellowOn ? glareOp : 0));
-    this.signalLensMats.greenGlares.forEach((s) => ((s.material as THREE.SpriteMaterial).opacity = greenOn ? glareOp : 0));
-    this.signalLensMats.pedRed.forEach((m) => (m.emissiveIntensity = pedRedOn ? glowBoost : 0.05));
-    this.signalLensMats.pedGreen.forEach((m) => (m.emissiveIntensity = pedGreenOn ? glowBoost : 0.05));
+    const signalKey = `${this.signalState}:${pedGreenOn ? 1 : 0}:${isNight ? 1 : 0}`;
+    if (signalKey !== this.lastSignalVisualKey) {
+      this.lastSignalVisualKey = signalKey;
+      const glowBoost = isNight ? 3.0 : 2.1;
+      const glareOp = isNight ? 0.85 : 0.42;
+      this.signalLensMats.red.forEach((m) => (m.emissiveIntensity = redOn ? glowBoost : 0.06));
+      this.signalLensMats.yellow.forEach((m) => (m.emissiveIntensity = yellowOn ? glowBoost : 0.06));
+      this.signalLensMats.green.forEach((m) => (m.emissiveIntensity = greenOn ? glowBoost : 0.06));
+      this.signalLensMats.redGlares.forEach((s) => ((s.material as THREE.SpriteMaterial).opacity = redOn ? glareOp : 0));
+      this.signalLensMats.yellowGlares.forEach((s) => ((s.material as THREE.SpriteMaterial).opacity = yellowOn ? glareOp : 0));
+      this.signalLensMats.greenGlares.forEach((s) => ((s.material as THREE.SpriteMaterial).opacity = greenOn ? glareOp : 0));
+      this.signalLensMats.pedRed.forEach((m) => (m.emissiveIntensity = pedRedOn ? glowBoost : 0.05));
+      this.signalLensMats.pedGreen.forEach((m) => (m.emissiveIntensity = pedGreenOn ? glowBoost : 0.05));
+    }
 
     // Read live pedestrian positions so cars ALWAYS yield to anyone inside the crosswalk
     const pedPositions = this.pedestrians ? this.pedestrians.getActorPositions() : [];
@@ -3493,13 +3987,20 @@ export class GarageWorld {
     const westStopLines = [55.4, 4.4, -32.6];
     const loopLen = 336; // [-168, +168]
 
-    // Snapshot positions BEFORE stepping so lane queueing is symmetric and stable
-    const snapshot = this.trafficCars.map((c) => ({
-      x: c.mesh.position.x,
-      z: c.z,
-      dir: c.dir,
-      len: c.length,
-    }));
+    // Reuse pre-allocated snapshot array to avoid per-frame GC allocations
+    this._trafficSnapshot.length = this.trafficCars.length;
+    for (let i = 0; i < this.trafficCars.length; i++) {
+      const c = this.trafficCars[i];
+      if (!this._trafficSnapshot[i]) {
+        this._trafficSnapshot[i] = { x: c.mesh.position.x, z: c.z, dir: c.dir, len: c.length };
+      } else {
+        this._trafficSnapshot[i].x = c.mesh.position.x;
+        this._trafficSnapshot[i].z = c.z;
+        this._trafficSnapshot[i].dir = c.dir;
+        this._trafficSnapshot[i].len = c.length;
+      }
+    }
+    const snapshot = this._trafficSnapshot;
 
     const obstacles: TrafficObstacle[] = [];
     this.trafficCars.forEach((tc, idx) => {
@@ -3630,36 +4131,53 @@ export class GarageWorld {
 
     const streetTarget = isNight ? 32 : 0;
     this.streetLights.forEach((sl) => {
-      sl.intensity = THREE.MathUtils.damp(sl.intensity, streetTarget, 3, dt);
+      if (Math.abs(sl.intensity - streetTarget) > 0.05) {
+        sl.intensity = THREE.MathUtils.damp(sl.intensity, streetTarget, 3, dt);
+      }
+      sl.visible = sl.intensity > 0.08;
     });
-    this.streetLampBulbs.forEach((b) => {
-      const m = b.material as THREE.MeshStandardMaterial;
-      m.emissiveIntensity = isNight ? 2.6 : 0.22;
-    });
+    if (this.lastBulbNight !== isNight) {
+      this.lastBulbNight = isNight;
+      this.streetLampBulbs.forEach((b) => {
+        (b.material as THREE.MeshStandardMaterial).emissiveIntensity = isNight ? 2.6 : 0.22;
+      });
+      this.garageEntryBulbs.forEach((b) => {
+        (b.material as THREE.MeshStandardMaterial).emissiveIntensity = isNight ? 2.5 : 0.25;
+      });
+      if (this.shopStatusMat) {
+        this.shopStatusMat.emissiveIntensity = isNight ? 2.2 : 1.4;
+        (this.shopStatusGlare.material as THREE.SpriteMaterial).opacity = isNight ? 0.62 : 0.28;
+      }
+    }
     this.streetLampGlares.forEach((g) => {
       const m = g.material as THREE.SpriteMaterial;
-      m.opacity = THREE.MathUtils.damp(m.opacity, isNight ? 0.72 : 0, 3.2, dt);
+      const target = isNight ? 0.72 : 0;
+      if (Math.abs(m.opacity - target) > 0.01) {
+        m.opacity = THREE.MathUtils.damp(m.opacity, target, 3.2, dt);
+      }
+      g.visible = m.opacity > 0.015;
     });
 
     // Warm facade garage entry sconces & glowing shop windows at night
     this.garageEntryLights.forEach((l) => {
-      l.intensity = THREE.MathUtils.damp(l.intensity, isNight ? 20 : 0, 3.0, dt);
-    });
-    this.garageEntryBulbs.forEach((b) => {
-      (b.material as THREE.MeshStandardMaterial).emissiveIntensity = isNight ? 2.5 : 0.25;
+      const target = isNight ? 20 : 0;
+      if (Math.abs(l.intensity - target) > 0.05) {
+        l.intensity = THREE.MathUtils.damp(l.intensity, target, 3.0, dt);
+      }
+      l.visible = l.intensity > 0.08;
     });
     const shopWinTarget = isNight ? 1.15 : 0.28;
     this.streetShopWinMats.forEach((m) => {
-      m.emissiveIntensity = THREE.MathUtils.damp(m.emissiveIntensity, shopWinTarget, 2.5, dt);
+      if (Math.abs(m.emissiveIntensity - shopWinTarget) > 0.01) {
+        m.emissiveIntensity = THREE.MathUtils.damp(m.emissiveIntensity, shopWinTarget, 2.5, dt);
+      }
     });
     const shopSignTarget = isNight ? 1.35 : 0.36;
     this.streetShopSignMats.forEach((m) => {
-      m.emissiveIntensity = THREE.MathUtils.damp(m.emissiveIntensity, shopSignTarget, 2.5, dt);
+      if (Math.abs(m.emissiveIntensity - shopSignTarget) > 0.01) {
+        m.emissiveIntensity = THREE.MathUtils.damp(m.emissiveIntensity, shopSignTarget, 2.5, dt);
+      }
     });
-    if (this.shopStatusMat) {
-      this.shopStatusMat.emissiveIntensity = isNight ? 2.2 : 1.4;
-      (this.shopStatusGlare.material as THREE.SpriteMaterial).opacity = isNight ? 0.62 : 0.28;
-    }
 
     const ledHaloTarget = isNight ? (ledUpgraded ? 0.72 : 0.56) : ledUpgraded ? 0.52 : 0.36;
     this.ledGlareSprites.forEach((g) => {
@@ -3682,10 +4200,25 @@ export class GarageWorld {
     this.rainPoints.visible = weather === 'rain';
     if (weather === 'rain') {
       const attr = this.rainPoints.geometry.getAttribute('position') as THREE.BufferAttribute;
-      for (let i = 0; i < attr.count; i++) {
-        let y = attr.getY(i) - 18 * dt;
-        if (y < 0) y = 20;
-        attr.setY(i, y);
+      const arr = attr.array as Float32Array;
+      const streakLen = 0.85;
+      for (let i = 0; i < this.rainDrops.length; i++) {
+        const d = this.rainDrops[i];
+        d.y -= d.speed * dt;
+        const floorY = this.getRoofHeightAt(d.x, d.z);
+        // Stop cleanly AT the roof height so zero streaks EVER enter the garage or buildings!
+        if (d.y - streakLen < floorY) {
+          d.x = -52 + Math.random() * 124;
+          d.z = -18 + Math.random() * 76;
+          d.y = 22 + Math.random() * 4;
+        }
+        const idx = i * 6;
+        arr[idx] = d.x;
+        arr[idx + 1] = d.y;
+        arr[idx + 2] = d.z;
+        arr[idx + 3] = d.x + 0.04;
+        arr[idx + 4] = Math.max(floorY, d.y - streakLen);
+        arr[idx + 5] = d.z;
       }
       attr.needsUpdate = true;
     }

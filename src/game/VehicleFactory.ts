@@ -328,12 +328,14 @@ export class VehicleFactory {
       roughness: 0.1,
     });
     const glassMat = new THREE.MeshPhysicalMaterial({
-      color: 0x0f1a29,
-      metalness: 0.25,
-      roughness: 0.06,
+      color: 0x0b1626,
+      metalness: 0.35,
+      roughness: 0.05,
       clearcoat: 1.0,
+      clearcoatRoughness: 0.04,
+      envMapIntensity: 1.5,
       transparent: true,
-      opacity: 0.46,
+      opacity: 0.58,
       side: THREE.DoubleSide,
     });
     const interiorMat = new THREE.MeshStandardMaterial({

@@ -3,6 +3,14 @@ import { CustomerOrder, EmployeeDef, EmployeeStatusSnapshot } from './types';
 import { EMPLOYEE_SUIT_COLORS } from './catalog';
 import { createMechanicFaceTexture } from './textures';
 
+export interface CarObstacle {
+  x: number;
+  z: number;
+  halfX: number;
+  halfZ: number;
+  liftHeight: number;
+}
+
 const LOOK_CONFIGS: Record<
   string,
   { skin: number; skinHex: string; hair: number; hairHex: string; eyeHex: string; stubble: boolean; beard: boolean; glasses: boolean; safetyStripe: string; smile: number }
@@ -663,7 +671,9 @@ export class EmployeeActor {
     emp: EmployeeDef,
     order: CustomerOrder | undefined,
     bayCenter: { x: number; z: number } | null,
-    homePos: { x: number; z: number }
+    homePos: { x: number; z: number },
+    carObstacles: CarObstacle[] = [],
+    targetCarFootprint: { halfX: number; halfZ: number } | null = null
   ): { desiredLiftHeight: number | null; desiredHoodOpen: boolean | null } {
     this.group.visible = emp.hired;
     if (!emp.hired) return { desiredLiftHeight: null, desiredHoodOpen: null };
@@ -679,6 +689,13 @@ export class EmployeeActor {
     let crouch = false;
     let activeTool: 'none' | 'wrench' | 'scanner' | 'oil' | 'spray' = 'none';
 
+    // Exact standoffs computed from the actual car dimensions so mechanics never clip into bumpers or fenders
+    const frontStand = Math.max(2.65, (targetCarFootprint?.halfZ ?? 2.45) + 0.16);
+    const sideStand = Math.max(1.52, (targetCarFootprint?.halfX ?? 1.05) + 0.16);
+    const paintRx = Math.max(1.78, (targetCarFootprint?.halfX ?? 1.05) + 0.28);
+    const paintRz = Math.max(2.68, (targetCarFootprint?.halfZ ?? 2.45) + 0.28);
+    let allowUnderOwnBay = false;
+
     if (order && bayCenter) {
       active = true;
       const p = order.assignedProgress;
@@ -689,8 +706,8 @@ export class EmployeeActor {
       if (p < 14) {
         this.currentPhase = 'diagnosing';
         this.currentAction = 'Подключение OBD-II сканера';
-        targetX = bayCenter.x - 1.38;
-        targetZ = bayCenter.z + 1.55;
+        targetX = bayCenter.x - sideStand;
+        targetZ = bayCenter.z + Math.min(1.65, frontStand - 0.85);
         desiredLiftHeight = 0;
         desiredHoodOpen = true;
         activeTool = 'scanner';
@@ -703,6 +720,7 @@ export class EmployeeActor {
           desiredLiftHeight = 1.62;
           desiredHoodOpen = false;
           activeTool = 'oil';
+          allowUnderOwnBay = true;
         } else if (ot === 'brake_service' || ot === 'tires_service' || ot === 'suspension_repair' || ot === 'rally_prep' || ot === 'offroad_lift' || ot === 'steering_rack') {
           this.currentAction =
             ot === 'tires_service'
@@ -710,7 +728,7 @@ export class EmployeeActor {
               : ot === 'suspension_repair' || ot === 'steering_rack'
               ? 'Разборка стойки (ПЛ)'
               : 'Замена колодок (ПЛ)';
-          targetX = bayCenter.x - 1.48;
+          targetX = bayCenter.x - sideStand;
           targetZ = bayCenter.z + 1.25;
           desiredLiftHeight = 0.55;
           desiredHoodOpen = false;
@@ -718,7 +736,7 @@ export class EmployeeActor {
           activeTool = 'wrench';
         } else if (ot === 'door_replace' || ot === 'rust_weld') {
           this.currentAction = ot === 'rust_weld' ? 'Сварка порогов и снятие двери' : 'Откручивание петель двери';
-          targetX = bayCenter.x - 1.48;
+          targetX = bayCenter.x - sideStand;
           targetZ = bayCenter.z + 0.1;
           desiredLiftHeight = 0;
           desiredHoodOpen = false;
@@ -726,8 +744,8 @@ export class EmployeeActor {
         } else if (ot === 'paint_job' || ot === 'vip_detailing' || ot === 'body_restoration') {
           this.currentAction = 'Грунтование кузова (левая сторона)';
           const angle = p * 0.24;
-          targetX = bayCenter.x + Math.sin(angle) * 1.72;
-          targetZ = bayCenter.z + Math.cos(angle) * 2.55;
+          targetX = bayCenter.x + Math.sin(angle) * paintRx;
+          targetZ = bayCenter.z + Math.cos(angle) * paintRz;
           desiredLiftHeight = 0;
           desiredHoodOpen = false;
           activeTool = 'spray';
@@ -735,22 +753,23 @@ export class EmployeeActor {
         } else if (ot === 'cooling_service' || ot === 'ac_recharge') {
           this.currentAction = ot === 'ac_recharge' ? 'Вакуумирование кондиционера' : 'Демонтаж радиатора';
           targetX = bayCenter.x + 0.25;
-          targetZ = bayCenter.z + 2.55;
+          targetZ = bayCenter.z + frontStand;
           desiredLiftHeight = 0;
           desiredHoodOpen = true;
           activeTool = 'wrench';
         } else if (ot === 'transmission_service' || ot === 'clutch_slip' || ot === 'exhaust_leak') {
           this.currentAction =
             ot === 'exhaust_leak' ? 'Снятие выхлопной трубы' : 'Разборка картера КПП и сцепления';
-          targetX = bayCenter.x + 1.15;
+          targetX = bayCenter.x + 1.05;
           targetZ = bayCenter.z - 0.1;
-          desiredLiftHeight = 1.6;
+          desiredLiftHeight = 1.62;
           desiredHoodOpen = false;
           activeTool = 'wrench';
+          allowUnderOwnBay = true;
         } else {
           this.currentAction = 'Разборка узлов под капотом';
           targetX = bayCenter.x;
-          targetZ = bayCenter.z + 2.58;
+          targetZ = bayCenter.z + frontStand;
           desiredLiftHeight = 0;
           desiredHoodOpen = true;
           activeTool = 'wrench';
@@ -764,6 +783,7 @@ export class EmployeeActor {
           desiredLiftHeight = 1.62;
           desiredHoodOpen = false;
           activeTool = 'wrench';
+          allowUnderOwnBay = true;
         } else if (ot === 'brake_service' || ot === 'tires_service' || ot === 'suspension_repair' || ot === 'rally_prep' || ot === 'offroad_lift' || ot === 'steering_rack') {
           this.currentAction =
             ot === 'tires_service'
@@ -771,7 +791,7 @@ export class EmployeeActor {
               : ot === 'suspension_repair' || ot === 'steering_rack'
               ? 'Сборка новой стойки (ПП)'
               : 'Замена колодок (ПП)';
-          targetX = bayCenter.x + 1.48;
+          targetX = bayCenter.x + sideStand;
           targetZ = bayCenter.z + 1.25;
           desiredLiftHeight = 0.55;
           desiredHoodOpen = false;
@@ -780,15 +800,15 @@ export class EmployeeActor {
         } else if (ot === 'paint_job' || ot === 'vip_detailing' || ot === 'body_restoration' || ot === 'rust_weld') {
           this.currentAction = 'Покраска кузова пульверизатором';
           const angle = p * 0.28;
-          targetX = bayCenter.x + Math.sin(angle) * 1.72;
-          targetZ = bayCenter.z + Math.cos(angle) * 2.58;
+          targetX = bayCenter.x + Math.sin(angle) * paintRx;
+          targetZ = bayCenter.z + Math.cos(angle) * paintRz;
           desiredLiftHeight = 0;
           desiredHoodOpen = false;
           activeTool = 'spray';
           if (order.vehicle.targetPaint) this.sprayMistMat.color.set(order.vehicle.targetPaint.hex);
         } else if (ot === 'door_replace') {
           this.currentAction = 'Навеска и затяжка новой двери';
-          targetX = bayCenter.x - 1.45;
+          targetX = bayCenter.x - sideStand;
           targetZ = bayCenter.z + 0.15;
           desiredLiftHeight = 0;
           desiredHoodOpen = false;
@@ -796,7 +816,7 @@ export class EmployeeActor {
         } else {
           this.currentAction = 'Замена изношенных узлов';
           targetX = bayCenter.x - 0.35;
-          targetZ = bayCenter.z + 2.58;
+          targetZ = bayCenter.z + frontStand;
           desiredLiftHeight = 0;
           desiredHoodOpen = true;
           activeTool = 'wrench';
@@ -806,13 +826,13 @@ export class EmployeeActor {
         if (ot === 'oil_change' || ot === 'full_service') {
           this.currentAction = 'Заливка свежего масла 5W-30';
           targetX = bayCenter.x + 0.1;
-          targetZ = bayCenter.z + 2.55;
+          targetZ = bayCenter.z + frontStand;
           desiredLiftHeight = 0;
           desiredHoodOpen = true;
           activeTool = 'oil';
         } else if (ot === 'brake_service' || ot === 'tires_service' || ot === 'rally_prep') {
           this.currentAction = 'Затяжка колёсных болтов (ЗЛ)';
-          targetX = bayCenter.x - 1.48;
+          targetX = bayCenter.x - sideStand;
           targetZ = bayCenter.z - 1.25;
           desiredLiftHeight = 0.55;
           desiredHoodOpen = false;
@@ -821,13 +841,13 @@ export class EmployeeActor {
         } else if (ot === 'battery_replace' || ot === 'electronics_diag' || ot === 'alternator_fail' || ot === 'headlight_restore') {
           this.currentAction = ot === 'alternator_fail' ? 'Замена генератора и ремня' : 'Прошивка ЭБУ и тест АКБ';
           targetX = bayCenter.x - 0.35;
-          targetZ = bayCenter.z + 2.55;
+          targetZ = bayCenter.z + frontStand;
           desiredLiftHeight = 0;
           desiredHoodOpen = true;
           activeTool = 'scanner';
         } else if (ot === 'paint_job' || ot === 'vip_detailing') {
           this.currentAction = 'Финишный слой лака и полировка';
-          targetX = bayCenter.x + 1.55;
+          targetX = bayCenter.x + sideStand + 0.12;
           targetZ = bayCenter.z + 0.65;
           desiredLiftHeight = 0;
           desiredHoodOpen = false;
@@ -836,7 +856,7 @@ export class EmployeeActor {
         } else {
           this.currentAction = 'Сборка и затяжка креплений';
           targetX = bayCenter.x + 0.28;
-          targetZ = bayCenter.z + 2.55;
+          targetZ = bayCenter.z + frontStand;
           desiredLiftHeight = 0;
           desiredHoodOpen = true;
           activeTool = 'wrench';
@@ -844,11 +864,21 @@ export class EmployeeActor {
       } else {
         this.currentPhase = 'testing';
         this.currentAction = 'Контрольный пуск и OBD-проверка';
-        targetX = bayCenter.x - 1.38;
-        targetZ = bayCenter.z + 1.85;
+        targetX = bayCenter.x - sideStand;
+        targetZ = bayCenter.z + Math.min(1.85, frontStand - 0.7);
         desiredLiftHeight = 0;
         desiredHoodOpen = false;
         activeTool = 'scanner';
+      }
+
+      // If task wants to go under the car, wait cleanly outside the side edge until lift is raised high enough!
+      if (allowUnderOwnBay) {
+        const ownCar = carObstacles.find(
+          (o) => Math.abs(o.x - bayCenter.x) < 0.2 && Math.abs(o.z - bayCenter.z) < 0.2
+        );
+        if (ownCar && ownCar.liftHeight < 1.35) {
+          targetX = bayCenter.x + (targetX >= bayCenter.x ? sideStand : -sideStand);
+        }
       }
     } else {
       this.currentPhase = 'idle';
@@ -858,7 +888,8 @@ export class EmployeeActor {
     const dx = targetX - this.group.position.x;
     const dz = targetZ - this.group.position.z;
     const dist = Math.hypot(dx, dz);
-    const isWalking = dist > 0.18;
+    const arriveDist = active ? 0.2 : 0.34;
+    const isWalking = dist > arriveDist;
 
     const showTool = (t: typeof activeTool, workingSparks: boolean, spraying: boolean) => {
       this.wrenchGroup.visible = t === 'wrench';
@@ -871,10 +902,45 @@ export class EmployeeActor {
 
     if (isWalking) {
       if (active) this.currentPhase = 'walking';
-      const step = Math.min(dist, 2.55 * dt);
-      this.group.position.x += (dx / dist) * step;
-      this.group.position.z += (dz / dist) * step;
-      const moveYaw = Math.atan2(-dx, -dz);
+      const maxStep = Math.min(dist, 2.55 * dt);
+      let vx = dx / dist;
+      let vz = dz / dist;
+
+      // Steer smoothly around any low car obstructing the direct walking path
+      const nextX = this.group.position.x + vx * maxStep;
+      const nextZ = this.group.position.z + vz * maxStep;
+      for (let i = 0; i < carObstacles.length; i++) {
+        const obs = carObstacles[i];
+        if (obs.liftHeight >= 1.35) continue;
+        if (Math.abs(nextX - obs.x) < obs.halfX && Math.abs(nextZ - obs.z) < obs.halfZ) {
+          // Choose the shortest corridor side (front/back in Z or left/right in X) to walk around!
+          const curRelX = this.group.position.x - obs.x;
+          const curRelZ = this.group.position.z - obs.z;
+          const penX = obs.halfX - Math.abs(curRelX);
+          const penZ = obs.halfZ - Math.abs(curRelZ);
+          if (penX < penZ) {
+            // Slide along front/back in Z around the nose or rear bumper
+            const detourZ = targetZ >= obs.z ? 1 : -1;
+            const outX = curRelX >= 0 ? 1 : -1;
+            vx = outX * 0.45;
+            vz = detourZ * 0.9;
+          } else {
+            // Slide along left/right in X past the side doors
+            const detourX = targetX >= obs.x ? 1 : -1;
+            const outZ = curRelZ >= 0 ? 1 : -1;
+            vx = detourX * 0.9;
+            vz = outZ * 0.45;
+          }
+          const vLen = Math.hypot(vx, vz) || 1;
+          vx /= vLen;
+          vz /= vLen;
+          break;
+        }
+      }
+
+      this.group.position.x += vx * maxStep;
+      this.group.position.z += vz * maxStep;
+      const moveYaw = Math.atan2(-vx, -vz);
       this.group.rotation.y = this.dampAngle(this.group.rotation.y, moveYaw, 8, dt);
 
       this.walkPhase += dt * 9.5;

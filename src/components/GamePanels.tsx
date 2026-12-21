@@ -608,6 +608,15 @@ export function GamePanels({ panel, snap, engine, onClose, onNavigate, onNewGame
                             )}
                           </div>
                           <h4 className="font-display text-xl font-bold text-white leading-tight">{g.name}</h4>
+                          <div className="text-[11px] font-medium" style={{ color: g.accentColor }}>
+                            {{
+                              garage_starter: 'Стиль: старый кирпич и дерево',
+                              garage_double: 'Стиль: классический автосервис',
+                              garage_pro: 'Стиль: современный автоцентр',
+                              garage_tuning: 'Стиль: тёмная спорт-студия',
+                              garage_empire: 'Стиль: флагман люкс хай-тек',
+                            }[g.id] || 'Стиль: индустриальный'}
+                          </div>
                           <p className="text-xs text-slate-300 leading-relaxed">{g.description}</p>
                           <div className="pt-1 space-y-1 text-[11px] font-mono">
                             <div className="flex justify-between text-slate-200">
@@ -1035,7 +1044,6 @@ export function GamePanels({ panel, snap, engine, onClose, onNavigate, onNewGame
             </div>
           )}
 
-          {/* SETTINGS */}
           {/* SETTINGS */}
           {panel === 'settings' && (
             <div className="max-w-3xl space-y-5">

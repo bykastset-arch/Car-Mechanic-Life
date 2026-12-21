@@ -39,19 +39,16 @@ export class PlayerController {
     const legGeo = new THREE.CapsuleGeometry(0.095, 0.48, 6, 10);
     this.leftLeg = new THREE.Mesh(legGeo, overallsMat);
     this.leftLeg.position.set(-0.13, 0.42, 0);
-    this.leftLeg.castShadow = true;
     this.avatar.add(this.leftLeg);
 
     this.rightLeg = new THREE.Mesh(legGeo, overallsMat);
     this.rightLeg.position.set(0.13, 0.42, 0);
-    this.rightLeg.castShadow = true;
     this.avatar.add(this.rightLeg);
 
     // Boots
     [-0.13, 0.13].forEach((lx) => {
       const boot = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.12, 0.26), bootMat);
       boot.position.set(lx, 0.06, -0.03);
-      boot.castShadow = true;
       this.avatar.add(boot);
     });
 
@@ -59,7 +56,6 @@ export class PlayerController {
     const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.21, 0.34, 8, 12), overallsMat);
     torso.scale.set(1.08, 1.0, 0.68);
     torso.position.set(0, 1.06, 0);
-    torso.castShadow = true;
     this.avatar.add(torso);
 
     // Accent collar shirt
@@ -78,12 +74,10 @@ export class PlayerController {
     const armGeo = new THREE.CapsuleGeometry(0.072, 0.40, 6, 10);
     this.leftArm = new THREE.Mesh(armGeo, shirtMat);
     this.leftArm.position.set(-0.30, 1.08, 0);
-    this.leftArm.castShadow = true;
     this.avatar.add(this.leftArm);
 
     this.rightArm = new THREE.Mesh(armGeo, shirtMat);
     this.rightArm.position.set(0.30, 1.08, 0);
-    this.rightArm.castShadow = true;
     this.avatar.add(this.rightArm);
 
     // Head with detailed painted player face (aligned to -Z forward)
@@ -99,7 +93,6 @@ export class PlayerController {
     head.rotation.y = Math.PI / 2;
     head.scale.set(0.98, 1.05, 0.94);
     head.position.set(0, 1.59, 0);
-    head.castShadow = true;
     this.avatar.add(head);
 
     [-1, 1].forEach((side) => {

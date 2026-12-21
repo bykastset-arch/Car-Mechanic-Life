@@ -54,7 +54,8 @@ export function generateCustomerOrder(
   day: number,
   parkSlot: number,
   forceType?: OrderType,
-  excludeTypes: OrderType[] = []
+  excludeTypes: OrderType[] = [],
+  garageTier = 1
 ): CustomerOrder {
   const allTypes: OrderType[] = [
     'oil_change',
@@ -82,21 +83,55 @@ export function generateCustomerOrder(
     'rust_weld',
     'full_service',
   ];
+  if (garageTier >= 4) {
+    allTypes.push('twin_turbo_build', 'carbon_aero_kit', 'ceramic_concours');
+  }
+  if (garageTier >= 5) {
+    allTypes.push('v12_overhaul', 'hypercar_carbon_brakes');
+  }
   const filtered = allTypes.filter((t) => !excludeTypes.includes(t));
   const orderType = forceType || rand(filtered.length > 0 ? filtered : allTypes);
 
+  // Strict garage tier gating: luxury/hypercars arrive ONLY from Tier 4 (Тюнинг-ателье «Апекс») and Tier 5 («Гранд»)
+  const unlockedArchs = VEHICLE_ARCHETYPES.filter((a) => (a.minGarageTier ?? 1) <= garageTier);
+  const tier4Pool = unlockedArchs.filter((a) => a.minGarageTier === 4);
+  const tier5Pool = unlockedArchs.filter((a) => a.minGarageTier === 5);
+
+  const pickByTier = (candidates: typeof unlockedArchs) => {
+    const pool = candidates.length > 0 ? candidates : unlockedArchs;
+    if (garageTier >= 5 && tier5Pool.length > 0 && Math.random() < 0.6) {
+      const t5 = pool.filter((a) => a.minGarageTier === 5);
+      if (t5.length > 0) return rand(t5);
+      return rand(tier5Pool);
+    }
+    if (garageTier >= 4 && tier4Pool.length > 0 && Math.random() < 0.55) {
+      const t4 = pool.filter((a) => (a.minGarageTier ?? 1) >= 4);
+      if (t4.length > 0) return rand(t4);
+      return rand(tier4Pool);
+    }
+    return rand(pool);
+  };
+
   // Smart vehicle matching for themed orders
-  const archByIds = (ids: string[]) => VEHICLE_ARCHETYPES.filter((a) => ids.includes(a.id));
+  const archByIds = (ids: string[]) => unlockedArchs.filter((a) => ids.includes(a.id));
   const arch =
-    orderType === 'turbo_tune'
-      ? rand(archByIds(['apex_gt', 'corsa_gt3', 'phantom_v12', 'mustanger_v8', 'imperial_gt']))
+    orderType === 'v12_overhaul' || orderType === 'hypercar_carbon_brakes'
+      ? rand(tier5Pool.length > 0 ? tier5Pool : unlockedArchs)
+      : orderType === 'twin_turbo_build' || orderType === 'carbon_aero_kit' || orderType === 'ceramic_concours'
+      ? rand(
+          unlockedArchs.filter((a) => (a.minGarageTier ?? 1) >= 4).length > 0
+            ? unlockedArchs.filter((a) => (a.minGarageTier ?? 1) >= 4)
+            : unlockedArchs
+        )
+      : orderType === 'turbo_tune'
+      ? pickByTier(archByIds(['apex_gt', 'corsa_gt3', 'phantom_v12', 'mustanger_v8', 'imperial_gt', 'valkyrie_gt', 'drift_supra_r', 'hyperion_v16']))
       : orderType === 'rally_prep'
-      ? rand(archByIds(['sprint_rally', 'city_pulse', 'corsa_gt3', 'apex_gt']))
+      ? pickByTier(archByIds(['sprint_rally', 'city_pulse', 'corsa_gt3', 'apex_gt', 'drift_supra_r']))
       : orderType === 'offroad_lift'
-      ? rand(archByIds(['taiga_4x4', 'bars_dakar', 'kedr_expedition', 'viking_offroad', 'titan_cargo']))
+      ? pickByTier(archByIds(['taiga_4x4', 'bars_dakar', 'kedr_expedition', 'viking_offroad', 'titan_cargo', 'titan_v8_lux', 'kodiak_brabus']))
       : orderType === 'vip_detailing'
-      ? rand(archByIds(['phantom_v12', 'imperial_gt', 'corsa_gt3', 'mustanger_v8', 'apex_gt']))
-      : rand(VEHICLE_ARCHETYPES);
+      ? pickByTier(archByIds(['phantom_v12', 'imperial_gt', 'corsa_gt3', 'mustanger_v8', 'apex_gt', 'monarch_lx', 'valkyrie_gt', 'sovereign_royale', 'hyperion_v16']))
+      : pickByTier(unlockedArchs);
 
   const year = randInt(arch.yearRange[0], arch.yearRange[1]);
   const color = rand(arch.colors);
@@ -332,6 +367,77 @@ export function generateCustomerOrder(
     subsystems.body.targetFault = true;
     subsystems.body.isHidden = false;
     laborPay = 580 + Math.round(arch.basePrice * 0.52);
+  } else if (orderType === 'twin_turbo_build') {
+    title = 'Сборка твин-турбо кита (Stage 2)';
+    description = 'Премиальный тюнинг мощности: обслужите двигатель, усиленное охлаждение и блок управления ЭБУ.';
+    subsystems.engine.condition = randInt(18, 36);
+    subsystems.engine.targetFault = true;
+    subsystems.engine.isHidden = false;
+    subsystems.cooling.condition = randInt(20, 38);
+    subsystems.cooling.targetFault = true;
+    subsystems.cooling.isHidden = false;
+    subsystems.electronics.condition = randInt(22, 40);
+    subsystems.electronics.targetFault = true;
+    subsystems.electronics.isHidden = true;
+    laborPay = 980 + Math.round(arch.basePrice * 0.62);
+  } else if (orderType === 'carbon_aero_kit') {
+    targetPaint = pickTargetPaint();
+    title = `Карбоновый обвес и трек-подвеска (${targetPaint.name})`;
+    description = 'Установка спортивной подвески, резины, доработка кузова и эксклюзивная окраска.';
+    subsystems.suspension.condition = randInt(16, 34);
+    subsystems.suspension.targetFault = true;
+    subsystems.suspension.isHidden = false;
+    subsystems.tires.condition = randInt(18, 36);
+    subsystems.tires.targetFault = true;
+    subsystems.tires.isHidden = false;
+    subsystems.body.condition = randInt(20, 38);
+    subsystems.body.targetFault = true;
+    subsystems.body.isHidden = false;
+    laborPay = 920 + Math.round(arch.basePrice * 0.58);
+  } else if (orderType === 'ceramic_concours') {
+    targetPaint = pickTargetPaint();
+    title = `Люкс-керамика и шоу-покраска (${targetPaint.name})`;
+    description = `Полная реставрация ЛКП, замена повреждённой двери (при наличии) и зеркальный цвет «${targetPaint.name}».`;
+    subsystems.body.condition = randInt(18, 36);
+    subsystems.body.targetFault = true;
+    subsystems.body.isHidden = false;
+    subsystems.electronics.condition = randInt(26, 44);
+    subsystems.electronics.targetFault = true;
+    subsystems.electronics.isHidden = true;
+    if (Math.random() < 0.5) doorService = { damaged: true, stage: 'idle' };
+    laborPay = 1050 + Math.round(arch.basePrice * 0.64);
+  } else if (orderType === 'v12_overhaul') {
+    title = 'Капитальный ремонт двигателя V12/V16';
+    description = 'Флагманский проект: полная переборка мотора, трансмиссии, охлаждения и диагностика электроники.';
+    subsystems.engine.condition = randInt(14, 30);
+    subsystems.engine.targetFault = true;
+    subsystems.engine.isHidden = false;
+    subsystems.transmission.condition = randInt(18, 34);
+    subsystems.transmission.targetFault = true;
+    subsystems.transmission.isHidden = true;
+    subsystems.cooling.condition = randInt(20, 36);
+    subsystems.cooling.targetFault = true;
+    subsystems.cooling.isHidden = false;
+    subsystems.electronics.condition = randInt(22, 38);
+    subsystems.electronics.targetFault = true;
+    subsystems.electronics.isHidden = true;
+    laborPay = 1480 + Math.round(arch.basePrice * 0.72);
+  } else if (orderType === 'hypercar_carbon_brakes') {
+    title = 'Карбон-керамика и настройка гиперкара';
+    description = 'Спортпакет для флагмана: замена тормозной системы, спортивных шин, подвески и настройка АКБ.';
+    subsystems.brakes.condition = randInt(12, 28);
+    subsystems.brakes.targetFault = true;
+    subsystems.brakes.isHidden = false;
+    subsystems.tires.condition = randInt(14, 30);
+    subsystems.tires.targetFault = true;
+    subsystems.tires.isHidden = false;
+    subsystems.suspension.condition = randInt(18, 34);
+    subsystems.suspension.targetFault = true;
+    subsystems.suspension.isHidden = false;
+    subsystems.battery.condition = randInt(24, 42);
+    subsystems.battery.targetFault = true;
+    subsystems.battery.isHidden = true;
+    laborPay = 1380 + Math.round(arch.basePrice * 0.68);
   } else {
     title = 'Комплексное обслуживание';
     description = 'Полная проверка авто: замена масла, диагностика скрытых дефектов, тормоза и АКБ.';

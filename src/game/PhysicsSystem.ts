@@ -10,6 +10,8 @@ export class PhysicsSystem {
   private expandedWallBodies: CANNON.Body[] = [];
   private eqShopBody: CANNON.Body | null = null;
   private bayBackBodies: CANNON.Body[] = [];
+  private liftPostBodies: { body: CANNON.Body; x: number; z: number; tier: number }[] = [];
+  private extPropBodies: { body: CANNON.Body; x: number; y: number; z: number; tier: number }[] = [];
   private currentLiftCount = 1;
   private currentDoorOpen = true;
 
@@ -20,84 +22,131 @@ export class PhysicsSystem {
     this.world.defaultContactMaterial.friction = 0.35;
     this.world.defaultContactMaterial.restitution = 0.05;
 
+    // Dedicated zero-friction materials for silky, zero-drag player walking & wall sliding
+    const staticMat = new CANNON.Material('static');
+    const playerMat = new CANNON.Material('player');
+    this.world.addContactMaterial(
+      new CANNON.ContactMaterial(staticMat, playerMat, {
+        friction: 0.0,
+        restitution: 0.0,
+      })
+    );
+
     // Ground plane
     const ground = new CANNON.Body({
       type: CANNON.Body.STATIC,
       shape: new CANNON.Plane(),
+      material: staticMat,
     });
     ground.quaternion.setFromEuler(-Math.PI / 2, 0, 0);
     this.world.addBody(ground);
 
-    // Player collision body (box/cylinder approx)
+    // Player collision body (zero linearDamping & friction so nothing ever slows walking!)
     this.playerBody = new CANNON.Body({
       mass: 75,
       position: new CANNON.Vec3(0, 1.0, 5.5),
       fixedRotation: true,
-      linearDamping: 0.92,
-      shape: new CANNON.Box(new CANNON.Vec3(0.38, 0.9, 0.38)),
+      linearDamping: 0.0,
+      material: playerMat,
+      shape: new CANNON.Box(new CANNON.Vec3(0.30, 0.9, 0.30)),
     });
     this.world.addBody(this.playerBody);
 
-    this.buildStaticColliders();
+    this.buildStaticColliders(staticMat);
   }
 
-  private addStaticBox(x: number, y: number, z: number, hx: number, hy: number, hz: number): CANNON.Body {
+  private addStaticBox(
+    x: number,
+    y: number,
+    z: number,
+    hx: number,
+    hy: number,
+    hz: number,
+    material?: CANNON.Material
+  ): CANNON.Body {
     const body = new CANNON.Body({
       type: CANNON.Body.STATIC,
       position: new CANNON.Vec3(x, y, z),
       shape: new CANNON.Box(new CANNON.Vec3(hx, hy, hz)),
+      material,
     });
     this.world.addBody(body);
     return body;
   }
 
-  private buildStaticColliders() {
+  private buildStaticColliders(staticMat?: CANNON.Material) {
     // Garage back wall (z = -8)
-    this.addStaticBox(0, 2.5, -8, 8.2, 2.5, 0.25);
+    this.addStaticBox(0, 2.5, -8, 8.2, 2.5, 0.25, staticMat);
     // Garage left wall (x = -8)
-    this.addStaticBox(-8, 2.5, -1, 0.25, 2.5, 7.2);
+    this.addStaticBox(-8, 2.5, -1, 0.25, 2.5, 7.2, staticMat);
     // Garage right wall (x = +8)
-    this.expandedWallBodies.push(this.addStaticBox(8, 2.5, -1, 0.25, 2.5, 7.2));
+    this.expandedWallBodies.push(this.addStaticBox(8, 2.5, -1, 0.25, 2.5, 7.2, staticMat));
 
     // Front wall segments leaving large door gap (-3.4 to +3.4)
-    this.addStaticBox(-5.7, 2.5, 6, 2.3, 2.5, 0.25);
-    this.addStaticBox(5.7, 2.5, 6, 2.3, 2.5, 0.25);
+    this.addStaticBox(-5.7, 2.5, 6, 2.3, 2.5, 0.25, staticMat);
+    this.addStaticBox(5.7, 2.5, 6, 2.3, 2.5, 0.25, staticMat);
 
     // Garage roll-up door collider (moved up when open)
-    this.doorBody = this.addStaticBox(0, 1.9, 6, 3.4, 1.9, 0.16);
+    this.doorBody = this.addStaticBox(0, 1.9, 6, 3.4, 1.9, 0.16, staticMat);
 
-    // Workbench collider (under right mezzanine loft)
-    this.addStaticBox(6.9, 0.5, -2.4, 0.65, 0.5, 1.65);
-    // Shelving rack collider
-    this.addStaticBox(5.4, 1.1, -6.9, 1.15, 1.1, 0.42);
-    // Diagnostic stand
-    this.addStaticBox(-4.3, 0.85, -3.5, 0.45, 0.85, 0.45);
-    // Compressor
-    this.addStaticBox(6.8, 0.7, -4.5, 0.45, 0.7, 0.45);
+    // Tight interior prop colliders matching exact visual footprints (no invisible padding)
+    this.addStaticBox(6.9, 0.5, -2.4, 0.52, 0.5, 1.55, staticMat);
+    this.addStaticBox(5.4, 1.1, -6.9, 1.08, 1.1, 0.34, staticMat);
+    this.addStaticBox(-4.3, 0.85, -3.5, 0.36, 0.85, 0.36, staticMat);
+    this.addStaticBox(6.8, 0.7, -4.5, 0.36, 0.7, 0.36, staticMat);
+    // Red rolling tool cart in Bay #1
+    this.addStaticBox(-3.1, 0.55, 1.6, 0.48, 0.55, 0.28, staticMat);
+    // Oil drums beside left roll-up door
+    this.addStaticBox(-7.1, 0.44, 3.2, 0.28, 0.44, 0.28, staticMat);
+    this.addStaticBox(-7.1, 0.44, 2.52, 0.28, 0.44, 0.28, staticMat);
+    // Wooden mezzanine support posts
+    [-7.4, -3.0, 1.4].forEach((pz) => {
+      this.addStaticBox(3.95, 1.5, pz, 0.14, 1.5, 0.14, staticMat);
+    });
+
+    // Solid steel columns & control boxes for ALL 5 hydraulic two-post lifts
+    // (Leaves wide open corridor in the middle between the two posts!)
+    [0, 11.1, 17.3, 23.5, 29.7].forEach((lx, idx) => {
+      const tier = idx + 1;
+      const y = tier === 1 ? 1.9 : -10;
+      // Left post + bolted base + pump/tank/control box (-1.92)
+      const leftPost = this.addStaticBox(lx - 1.78, y, -1.2, 0.32, 1.9, 0.26, staticMat);
+      // Right post + bolted base (+1.68)
+      const rightPost = this.addStaticBox(lx + 1.68, y, -1.2, 0.22, 1.9, 0.24, staticMat);
+      this.liftPostBodies.push(
+        { body: leftPost, x: lx - 1.78, z: -1.2, tier },
+        { body: rightPost, x: lx + 1.68, z: -1.2, tier }
+      );
+    });
 
     // Exterior world boundary fences (expanded city district including both cross-streets & extended avenues)
-    this.addStaticBox(0, 1, -58, 98, 1, 0.5);
-    this.addStaticBox(0, 1, 78, 98, 1, 0.5);
-    this.addStaticBox(-96, 1, 10, 0.5, 1, 68);
-    this.addStaticBox(96, 1, 10, 0.5, 1, 68);
+    this.addStaticBox(0, 1, -58, 98, 1, 0.5, staticMat);
+    this.addStaticBox(0, 1, 78, 98, 1, 0.5, staticMat);
+    this.addStaticBox(-96, 1, 10, 0.5, 1, 68, staticMat);
+    this.addStaticBox(96, 1, 10, 0.5, 1, 68, staticMat);
 
     // Parts Warehouse exterior building (left side)
-    this.addStaticBox(-21, 2.2, -3, 4.5, 2.2, 4.5);
+    this.addStaticBox(-21, 2.2, -3, 4.5, 2.2, 4.5, staticMat);
     // Equipment Store exterior building (right side)
-    this.eqShopBody = this.addStaticBox(24, 2.2, -3, 4.5, 2.2, 4.5);
+    this.eqShopBody = this.addStaticBox(24, 2.2, -3, 4.5, 2.2, 4.5, staticMat);
     // Auto Parts Store across the road (facing garage at z = 46.5)
-    this.addStaticBox(0, 2.6, 46.5, 7.2, 2.6, 4.4);
+    this.addStaticBox(0, 2.6, 46.5, 7.2, 2.6, 4.4, staticMat);
 
-    // Extension back walls & front portals/doors (moved safely underground when inactive)
-    [11.1, 17.3, 23.5, 29.7].forEach((bx) => {
-      this.bayBackBodies.push(this.addStaticBox(bx, -10, -8, 3.1, 2.5, 0.25));
+    // Extension back walls, front portals/doors, tire racks & tool carts (moved safely underground when inactive)
+    [11.1, 17.3, 23.5, 29.7].forEach((bx, idx) => {
+      const tier = idx + 2;
+      this.bayBackBodies.push(this.addStaticBox(bx, -10, -8, 3.1, 2.5, 0.25, staticMat));
       this.bayDoorBodies.push({
-        body: this.addStaticBox(bx, -10, 6, 2.35, 1.9, 0.18),
+        body: this.addStaticBox(bx, -10, 6, 2.35, 1.9, 0.18, staticMat),
         x: bx,
       });
       this.bayPillarBodies.push(
-        { body: this.addStaticBox(bx - 2.675, -10, 6, 0.43, 2.5, 0.25), x: bx - 2.675 },
-        { body: this.addStaticBox(bx + 2.675, -10, 6, 0.43, 2.5, 0.25), x: bx + 2.675 }
+        { body: this.addStaticBox(bx - 2.675, -10, 6, 0.43, 2.5, 0.25, staticMat), x: bx - 2.675 },
+        { body: this.addStaticBox(bx + 2.675, -10, 6, 0.43, 2.5, 0.25, staticMat), x: bx + 2.675 }
+      );
+      this.extPropBodies.push(
+        { body: this.addStaticBox(bx - 1.3, -10, -7.2, 1.1, 0.9, 0.25, staticMat), x: bx - 1.3, y: 0.9, z: -7.2, tier },
+        { body: this.addStaticBox(bx + 1.8, -10, -6.9, 0.44, 0.52, 0.26, staticMat), x: bx + 1.8, y: 0.52, z: -6.9, tier }
       );
     });
   }
@@ -126,15 +175,17 @@ export class PhysicsSystem {
     if (this.bayBackBodies[1]) this.bayBackBodies[1].position.set(17.3, liftCount >= 3 ? 2.5 : -10, -8);
     if (this.bayBackBodies[2]) this.bayBackBodies[2].position.set(23.5, liftCount >= 4 ? 2.5 : -10, -8);
     if (this.bayBackBodies[3]) this.bayBackBodies[3].position.set(29.7, liftCount >= 5 ? 2.5 : -10, -8);
+    this.liftPostBodies.forEach((p) => {
+      p.body.position.set(p.x, liftCount >= p.tier ? 1.9 : -10, p.z);
+    });
+    this.extPropBodies.forEach((p) => {
+      p.body.position.set(p.x, liftCount >= p.tier ? p.y : -10, p.z);
+    });
     this.syncExtraBayFrontColliders();
     if (this.eqShopBody) {
       const shopX = liftCount >= 5 ? 40.2 : liftCount >= 4 ? 34.4 : liftCount >= 3 ? 28.5 : 24;
       this.eqShopBody.position.set(shopX, 2.2, -3);
     }
-  }
-
-  public setGarageExpanded(expanded: boolean) {
-    this.setGarageTier(expanded ? 2 : 1);
   }
 
   public setDoorOpen(open: boolean) {
