@@ -114,6 +114,8 @@ export class EmployeeActor {
 
   private leftLegPivot: THREE.Group;
   private rightLegPivot: THREE.Group;
+  private leftKneePivot: THREE.Group;
+  private rightKneePivot: THREE.Group;
   private leftArmPivot: THREE.Group;
   private rightArmPivot: THREE.Group;
   private leftForearmPivot: THREE.Group;
@@ -187,58 +189,72 @@ export class EmployeeActor {
       metalness: 0.25,
     });
 
-    // Helper for building articulated legs pivoted at hip
+    // Helper for building articulated 2-segment legs (hip -> thigh -> knee -> calf -> boot)
+    // Standing: hipY = 0.80, thigh = 0.36, calf+sole bottom = 0.44 -> flush on floor y=0
     const buildLeg = (side: -1 | 1) => {
-      const pivot = new THREE.Group();
-      pivot.position.set(side * 0.12, 0.78, 0);
+      const hipPivot = new THREE.Group();
+      hipPivot.position.set(side * 0.12, 0.80, 0);
+
+      // Hip ball seals thigh seamlessly into pelvis
+      const hipJoint = new THREE.Mesh(new THREE.SphereGeometry(0.10, 10, 8), overallsMat);
+      hipPivot.add(hipJoint);
 
       // Thigh
       const thigh = new THREE.Mesh(new THREE.CylinderGeometry(0.105, 0.092, 0.36, 12), overallsMat);
       thigh.position.set(0, -0.18, 0);
       thigh.castShadow = true;
-      pivot.add(thigh);
+      hipPivot.add(thigh);
+
+      // Knee pivot at -0.36 below hip
+      const kneePivot = new THREE.Group();
+      kneePivot.position.set(0, -0.36, 0);
+      hipPivot.add(kneePivot);
+
+      const kneeJoint = new THREE.Mesh(new THREE.SphereGeometry(0.088, 10, 10), overallsMat);
+      kneePivot.add(kneeJoint);
 
       // Reinforced knee pad
       const knee = new THREE.Mesh(new THREE.BoxGeometry(0.145, 0.12, 0.05), padMat);
-      knee.position.set(0, -0.36, -0.078);
-      pivot.add(knee);
-      const kneeJoint = new THREE.Mesh(new THREE.SphereGeometry(0.088, 10, 10), overallsMat);
-      kneeJoint.position.set(0, -0.36, 0);
-      pivot.add(kneeJoint);
+      knee.position.set(0, 0, -0.074);
+      kneePivot.add(knee);
 
       // Calf
       const calf = new THREE.Mesh(new THREE.CylinderGeometry(0.088, 0.072, 0.32, 12), overallsMat);
-      calf.position.set(0, -0.52, 0);
+      calf.position.set(0, -0.16, 0);
       calf.castShadow = true;
-      pivot.add(calf);
+      kneePivot.add(calf);
 
       // Safety reflective cuff stripe
       const cuff = new THREE.Mesh(new THREE.CylinderGeometry(0.079, 0.076, 0.035, 12), stripeMat);
-      cuff.position.set(0, -0.60, 0);
-      pivot.add(cuff);
+      cuff.position.set(0, -0.25, 0);
+      kneePivot.add(cuff);
 
       // Lace-up work boot
       const bootShaft = new THREE.Mesh(new THREE.CylinderGeometry(0.076, 0.08, 0.09, 12), bootMat);
-      bootShaft.position.set(0, -0.69, 0);
+      bootShaft.position.set(0, -0.35, 0);
       bootShaft.castShadow = true;
-      pivot.add(bootShaft);
+      kneePivot.add(bootShaft);
 
       const bootBody = new THREE.Mesh(new THREE.CapsuleGeometry(0.068, 0.12, 6, 10), bootMat);
       bootBody.rotation.x = Math.PI / 2;
       bootBody.scale.set(1.06, 1.0, 0.85);
-      bootBody.position.set(0, -0.73, -0.055);
+      bootBody.position.set(0, -0.388, -0.055);
       bootBody.castShadow = true;
-      pivot.add(bootBody);
+      kneePivot.add(bootBody);
 
       const sole = new THREE.Mesh(new THREE.BoxGeometry(0.145, 0.032, 0.27), soleMat);
-      sole.position.set(0, -0.768, -0.052);
-      pivot.add(sole);
+      sole.position.set(0, -0.424, -0.052);
+      kneePivot.add(sole);
 
-      return pivot;
+      return { hipPivot, kneePivot };
     };
 
-    this.leftLegPivot = buildLeg(-1);
-    this.rightLegPivot = buildLeg(1);
+    const leftLeg = buildLeg(-1);
+    const rightLeg = buildLeg(1);
+    this.leftLegPivot = leftLeg.hipPivot;
+    this.leftKneePivot = leftLeg.kneePivot;
+    this.rightLegPivot = rightLeg.hipPivot;
+    this.rightKneePivot = rightLeg.kneePivot;
     this.group.add(this.leftLegPivot, this.rightLegPivot);
 
     // Body root (hips + torso + arms + head) for natural walk/work bounce
@@ -503,21 +519,22 @@ export class EmployeeActor {
     head.castShadow = true;
     this.headGroup.add(head);
 
-    // Ears
+    // Ears positioned forward of back hair wrap so they stay cleanly visible
     [-1, 1].forEach((side) => {
-      const ear = new THREE.Mesh(new THREE.SphereGeometry(0.034, 8, 8), skinMat);
-      ear.scale.set(0.55, 1.0, 0.85);
-      ear.position.set(side * 0.145, -0.01, 0.01);
+      const ear = new THREE.Mesh(new THREE.SphereGeometry(0.032, 8, 8), skinMat);
+      ear.scale.set(0.52, 0.98, 0.78);
+      ear.position.set(side * 0.146, -0.012, -0.008);
       this.headGroup.add(ear);
     });
 
-    // Hair back & sideburns tucked under cap
+    // Hair back & sideburns tucked cleanly under cap dome
     const hairBack = new THREE.Mesh(
-      new THREE.SphereGeometry(0.156, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.62),
+      new THREE.SphereGeometry(0.152, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.56),
       hairMat
     );
-    hairBack.scale.set(0.96, 1.0, 1.01);
-    hairBack.position.set(0, 0.025, 0.025);
+    hairBack.scale.set(0.95, 0.96, 0.98);
+    hairBack.rotation.x = -0.34;
+    hairBack.position.set(0, 0.02, 0.032);
     this.headGroup.add(hairBack);
 
     // Optional short beard/jawline volume for Mikhail
@@ -1008,15 +1025,21 @@ export class EmployeeActor {
       this.group.rotation.y = this.dampAngle(this.group.rotation.y, faceYaw, 5.5, dt);
     }
 
-    // Compute target limb pose (blended smoothly every frame—no instant snaps!)
+    // Compute target limb pose (blended smoothly every frame—no instant snaps or backward bending!)
+    // Right-handed Three.js facing -Z:
+    //  - hanging limb (0,-L,0): +X swings FORWARD (-Z), -X swings BACKWARD (+Z)
+    //  - upright torso (0,+H,0): -X leans FORWARD (-Z), +X leans BACKWARD (+Z)
     let targetLLeg = 0;
     let targetRLeg = 0;
+    let targetLKnee = 0;
+    let targetRKnee = 0;
     let targetLArm = 0.06;
     let targetRArm = 0.06;
     let targetRArmZ = 0;
     let targetLFore = 0.14;
     let targetRFore = 0.14;
-    let targetBodyY = 0.8;
+    let targetHipY = 0.80;
+    let targetBodyY = 0.80;
     let targetBodyX = 0;
     let targetHeadX = 0;
     let targetHeadY = 0;
@@ -1026,28 +1049,43 @@ export class EmployeeActor {
 
     if (isWalking || this.walkBlend > 0.15) {
       this.walkPhase += dt * (4.2 + speed * 2.4);
-      const swing = Math.sin(this.walkPhase) * 0.52 * this.walkBlend;
+      const swing = Math.sin(this.walkPhase) * 0.48 * this.walkBlend;
       targetLLeg = swing;
       targetRLeg = -swing;
+      // Natural knee bend on the trailing/recovering leg
+      targetLKnee = -Math.max(0, -Math.sin(this.walkPhase + 0.5) * 0.46) * this.walkBlend;
+      targetRKnee = -Math.max(0, Math.sin(this.walkPhase + 0.5) * 0.46) * this.walkBlend;
       targetLArm = -swing * 0.52 + 0.06 * (1 - this.walkBlend);
       targetRArm = swing * 0.52 + 0.06 * (1 - this.walkBlend);
-      targetLFore = 0.22;
-      targetRFore = 0.22;
-      targetBodyY = 0.8 + Math.abs(Math.sin(this.walkPhase)) * 0.032 * this.walkBlend;
-      targetBodyX = 0.04 * this.walkBlend;
+      targetLFore = 0.22 + Math.max(0, -swing) * 0.30;
+      targetRFore = 0.22 + Math.max(0, swing) * 0.30;
+      targetHipY = 0.80 + Math.abs(Math.sin(this.walkPhase)) * 0.026 * this.walkBlend;
+      targetBodyY = targetHipY;
+      targetBodyX = -0.05 * this.walkBlend;
       toolToShow = active ? activeTool : 'none';
     } else {
-      const crouchHipAngle = crouch ? 0.55 : 0;
-      const baseBodyY = crouch ? 0.56 : 0.8;
-      targetLLeg = crouchHipAngle;
-      targetRLeg = -crouchHipAngle * 0.35;
-      targetBodyX = crouch ? 0.22 : active ? 0.08 : 0;
+      // Grounded one-knee kneel when servicing wheels/brakes (soles & rear knee flush on floor)
+      if (crouch) {
+        targetHipY = 0.46;
+        targetLLeg = 1.50;
+        targetLKnee = -1.50;
+        targetRLeg = -0.22;
+        targetRKnee = -1.32;
+        targetBodyX = -0.24;
+      } else {
+        targetHipY = 0.80;
+        targetLLeg = 0;
+        targetLKnee = 0;
+        targetRLeg = 0;
+        targetRKnee = 0;
+        targetBodyX = active ? -0.11 : 0;
+      }
 
       if (active && this.currentPhase === 'working') {
-        this.workPhase += dt * 7.8;
+        this.workPhase += dt * 7.2;
         if (activeTool === 'oil') {
           targetRArm = 1.05 + Math.sin(this.workPhase * 0.6) * 0.08;
-          targetRFore = 0.55;
+          targetRFore = 0.52;
           targetLArm = 0.55;
           targetLFore = 0.45;
         } else if (activeTool === 'spray') {
@@ -1057,24 +1095,24 @@ export class EmployeeActor {
           targetLArm = 0.3;
           targetLFore = 0.35;
         } else {
-          targetRArm = 0.82 + Math.sin(this.workPhase) * 0.24;
-          targetRFore = 0.72 + Math.cos(this.workPhase) * 0.35;
-          targetLArm = 0.68;
-          targetLFore = 0.58;
+          targetRArm = 0.92 + Math.sin(this.workPhase) * 0.18;
+          targetRFore = 0.62 + Math.cos(this.workPhase) * 0.26;
+          targetLArm = crouch ? 0.72 : 0.64;
+          targetLFore = crouch ? 0.42 : 0.52;
         }
-        targetBodyY = baseBodyY + Math.sin(this.workPhase * 1.6) * 0.016;
-        targetHeadX = -0.22;
+        targetBodyY = targetHipY + Math.sin(this.workPhase * 1.4) * 0.014;
+        targetHeadX = crouch ? 0.08 : -0.16;
         toolToShow = activeTool;
         showSparks = Math.sin(this.workPhase * 3.1) > 0.52;
         showSpray = Math.sin(this.workPhase * 1.2) > -0.2;
       } else if (active && (this.currentPhase === 'diagnosing' || this.currentPhase === 'testing')) {
         this.workPhase += dt * 3.2;
-        targetLArm = 0.76 + Math.sin(this.workPhase) * 0.06;
-        targetLFore = 0.95;
-        targetRArm = 0.42 + Math.cos(this.workPhase * 1.3) * 0.1;
-        targetRFore = 0.65;
-        targetBodyY = 0.8;
-        targetHeadX = -0.16;
+        targetLArm = 0.76 + Math.sin(this.workPhase) * 0.05;
+        targetLFore = 0.92;
+        targetRArm = 0.42 + Math.cos(this.workPhase * 1.3) * 0.08;
+        targetRFore = 0.62;
+        targetBodyY = targetHipY;
+        targetHeadX = -0.14;
         toolToShow = 'scanner';
       } else {
         this.workPhase += dt * 1.8;
@@ -1082,7 +1120,7 @@ export class EmployeeActor {
         targetRArm = 0.06;
         targetLFore = 0.14;
         targetRFore = 0.14;
-        targetBodyY = 0.8 + Math.sin(this.workPhase) * 0.012;
+        targetBodyY = targetHipY + Math.sin(this.workPhase) * 0.01;
         targetHeadX = Math.sin(this.workPhase * 0.5) * 0.04;
         targetHeadY = Math.sin(this.workPhase * 0.35) * 0.14;
         toolToShow = 'none';
@@ -1090,8 +1128,12 @@ export class EmployeeActor {
     }
 
     const animLambda = 9.0;
+    this.leftLegPivot.position.y = THREE.MathUtils.damp(this.leftLegPivot.position.y, targetHipY, animLambda, dt);
+    this.rightLegPivot.position.y = THREE.MathUtils.damp(this.rightLegPivot.position.y, targetHipY, animLambda, dt);
     this.leftLegPivot.rotation.x = THREE.MathUtils.damp(this.leftLegPivot.rotation.x, targetLLeg, animLambda, dt);
     this.rightLegPivot.rotation.x = THREE.MathUtils.damp(this.rightLegPivot.rotation.x, targetRLeg, animLambda, dt);
+    this.leftKneePivot.rotation.x = THREE.MathUtils.damp(this.leftKneePivot.rotation.x, targetLKnee, animLambda, dt);
+    this.rightKneePivot.rotation.x = THREE.MathUtils.damp(this.rightKneePivot.rotation.x, targetRKnee, animLambda, dt);
     this.leftArmPivot.rotation.x = THREE.MathUtils.damp(this.leftArmPivot.rotation.x, targetLArm, animLambda, dt);
     this.rightArmPivot.rotation.x = THREE.MathUtils.damp(this.rightArmPivot.rotation.x, targetRArm, animLambda, dt);
     this.rightArmPivot.rotation.z = THREE.MathUtils.damp(this.rightArmPivot.rotation.z, targetRArmZ, 7.5, dt);

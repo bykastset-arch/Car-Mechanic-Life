@@ -3889,7 +3889,8 @@ export class GarageWorld {
     isNight: boolean,
     weather: WeatherType,
     ledUpgraded: boolean,
-    courierVanPos?: { x: number; z: number; yaw: number } | null
+    courierVanPos?: { x: number; z: number; yaw: number } | null,
+    playerCarPos?: { x: number; z: number; yaw: number; halfX: number; halfZ: number } | null
   ) {
     this.doorCurrentY = THREE.MathUtils.damp(this.doorCurrentY, this.doorTargetY, 5.5, dt);
     this.garageDoor.position.y = this.doorCurrentY;
@@ -3989,6 +3990,20 @@ export class GarageWorld {
       };
     }
 
+    // Compute oriented bounding half-extents for the player's car during test drive
+    let playerCarObs: TrafficObstacle | null = null;
+    if (playerCarPos) {
+      const c = Math.abs(Math.cos(playerCarPos.yaw));
+      const s = Math.abs(Math.sin(playerCarPos.yaw));
+      playerCarObs = {
+        x: playerCarPos.x,
+        z: playerCarPos.z,
+        halfX: playerCarPos.halfX * c + playerCarPos.halfZ * s,
+        halfZ: playerCarPos.halfZ * c + playerCarPos.halfX * s,
+        dir: 0,
+      };
+    }
+
     const eastStopLines = [-43.4, -4.4, 44.6];
     const westStopLines = [55.4, 4.4, -32.6];
     const loopLen = 336; // [-168, +168]
@@ -4054,6 +4069,20 @@ export class GarageWorld {
         if (distAhead > -1.0 && distAhead < 18.0) {
           targetSpeed =
             distAhead < 3.6 ? 0 : Math.min(targetSpeed, Math.max(0, (distAhead - 2.4) * 1.5));
+        }
+      }
+
+      // C2) Yield strictly to the player's car during test drive (NEVER drive through the player!)
+      if (playerCarObs && Math.abs(playerCarObs.z - tc.z) < tc.width * 0.5 + playerCarObs.halfZ + 0.85) {
+        const distAhead = (playerCarObs.x - playerCarObs.halfX * tc.dir - frontX) * tc.dir;
+        const overlappingX =
+          Math.abs(playerCarObs.x - myX) < tc.length * 0.5 + playerCarObs.halfX + 0.8;
+        if (overlappingX) {
+          targetSpeed = 0;
+          tc.currentSpeed = 0;
+        } else if (distAhead > -1.5 && distAhead < 19.0) {
+          targetSpeed =
+            distAhead < 4.2 ? 0 : Math.min(targetSpeed, Math.max(0, (distAhead - 2.8) * 1.4));
         }
       }
 
@@ -4127,6 +4156,7 @@ export class GarageWorld {
     });
 
     if (vanObs) obstacles.push(vanObs);
+    if (playerCarObs) obstacles.push(playerCarObs);
 
     if (this.pedestrians) {
       this.pedestrians.update(dt, occTime, obstacles, this.signalState);

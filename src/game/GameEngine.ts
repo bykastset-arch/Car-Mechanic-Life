@@ -159,6 +159,7 @@ export class GameEngine {
   private testDriveVehicleId: string | null = null;
   private testYaw = 0;
   private testSpeed = 0;
+  private testSteerInput = 0;
   private testSteerAngle = 0;
   private testCamYaw = 0;
   private testCamLookOffset = 0;
@@ -166,6 +167,7 @@ export class GameEngine {
   private testCamPitch = 0;
   private testDriveOriginLiftIdx: number | null = null;
   private testDriveSavedLiftHeight = 0;
+  private lastBumpSoundMs = 0;
 
   // Dedicated showcase car on title screen when saved lifts are empty
   private menuShowcaseHandle: VehicleVisualHandle | null = null;
@@ -1649,22 +1651,57 @@ export class GameEngine {
       this.testDriving = false;
       this.physics.stopTestDriveVehicle();
       this.audio.stopEngine();
+      let exitCarX: number | null = null;
+      let exitCarZ: number | null = null;
+      let exitCarYaw = 0;
+      let exitHalfW = 1.0;
+      let exitIsOnLift = false;
       if (this.testDriveVehicleId) {
         const handle = this.vehicleHandles.get(this.testDriveVehicleId);
         if (handle) {
           handle.steeringWheelPivot.rotation.z = 0;
+          exitHalfW = handle.arch.width * 0.5;
         }
         const ord = this.orders.find((o) => o.vehicle.id === this.testDriveVehicleId);
         if (ord) {
           ord.vehicle.tested = true;
+          if (ord.vehicle.liftIndex !== null && this.garage.lifts[ord.vehicle.liftIndex]) {
+            const lift = this.garage.lifts[ord.vehicle.liftIndex];
+            // Keep car lowered on the floor right beside the player when stepping out
+            lift.targetHeight = 0;
+            lift.currentHeight = 0;
+            exitCarX = lift.x;
+            exitCarZ = lift.z;
+            exitCarYaw = lift.group.rotation.y;
+            exitIsOnLift = true;
+          } else {
+            const slot = this.garage.parkSlots[ord.vehicle.parkSlot % this.garage.parkSlots.length];
+            exitCarX = slot[0];
+            exitCarZ = slot[1];
+            exitCarYaw = slot[2];
+          }
           this.mountVehicleForOrder(ord);
         }
       }
-      if (this.testDriveOriginLiftIdx !== null && this.garage.lifts[this.testDriveOriginLiftIdx]) {
-        this.garage.lifts[this.testDriveOriginLiftIdx].targetHeight = this.testDriveSavedLiftHeight;
+      // Leave the player standing cleanly beside the driver's door facing the car
+      if (exitCarX !== null && exitCarZ !== null) {
+        const localSideX = -(exitHalfW + 0.92);
+        const localSideZ = exitIsOnLift ? 1.15 : 0.35; // shift forward on lift to stay clear of left post
+        const cos = Math.cos(exitCarYaw);
+        const sin = Math.sin(exitCarYaw);
+        const standX = exitCarX + localSideX * cos + localSideZ * sin;
+        const standZ = exitCarZ - localSideX * sin + localSideZ * cos;
+        this.physics.playerBody.position.set(standX, 0.9, standZ);
+        this.physics.playerBody.velocity.set(0, 0, 0);
+        this.resolvePlayerVehicleCollisions();
+        const px = this.physics.playerBody.position.x;
+        const pz = this.physics.playerBody.position.z;
+        this.player.yaw = Math.atan2(-(exitCarX - px), -(exitCarZ - pz));
+        this.player.pitch = -0.10;
       }
       this.testDriveOriginLiftIdx = null;
       this.testDriveVehicleId = null;
+      this.testSteerInput = 0;
       this.testSteerAngle = 0;
       this.testCamYaw = 0;
       this.testCamLookOffset = 0;
@@ -1674,7 +1711,7 @@ export class GameEngine {
       this.camera.fov = this.settings.fov;
       this.camera.updateProjectionMatrix();
       this.player.cameraMode = 'first';
-      this.showToast('Тест-драйв завершён. Автомобиль возвращён в бокс.', 'info');
+      this.showToast('Тест-драйв завершён. Вы вышли возле автомобиля.', 'info');
       this.emitSnapshot();
       return;
     }
@@ -1707,6 +1744,7 @@ export class GameEngine {
     const startZ = bayLift ? bayLift.z : -1.2;
     this.testYaw = 0; // Facing straight +Z out through the open garage doorway!
     this.testSpeed = 0;
+    this.testSteerInput = 0;
     this.testSteerAngle = 0;
     this.testCamYaw = 0;
     this.testCamLookOffset = 0;
@@ -3020,7 +3058,19 @@ export class GameEngine {
           yaw: this.courier.vanGroup.rotation.y,
         }
       : null;
-    this.garage.update(dt, isNight, this.weather, this.upgrades.includes('upgrade_led_lighting'), vanPos);
+    const testCarHandle =
+      this.testDriving && this.testDriveVehicleId ? this.vehicleHandles.get(this.testDriveVehicleId) : null;
+    const playerCarPos =
+      this.testDriving && this.physics.testCarBody
+        ? {
+            x: this.physics.testCarBody.position.x,
+            z: this.physics.testCarBody.position.z,
+            yaw: this.testYaw,
+            halfX: (testCarHandle?.arch.width ?? 1.9) * 0.52,
+            halfZ: (testCarHandle?.arch.length ?? 4.4) * 0.51,
+          }
+        : null;
+    this.garage.update(dt, isNight, this.weather, this.upgrades.includes('upgrade_led_lighting'), vanPos, playerCarPos);
 
     // Visual delivery courier van & walking driver
     this.courier?.update(dt, this.elapsed, this.doorOpen, isNight);
@@ -3223,13 +3273,24 @@ export class GameEngine {
     // Player movement / test drive physics
     if (this.testDriving && this.physics.testCarBody && this.testDriveVehicleId) {
       const accel = (this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : 0) - (this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : 0);
-      const steer = (this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0) - (this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0);
-      this.testSpeed = THREE.MathUtils.damp(this.testSpeed, accel * 14, 2.5, dt);
-      if (Math.abs(this.testSpeed) > 0.25) {
-        this.testYaw += steer * 1.85 * dt * Math.sign(this.testSpeed);
+      const rawSteer = (this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0) - (this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0);
+
+      // Smooth progressive steering input (weighty turn-in, natural self-centering)
+      const steerLambda = rawSteer !== 0 ? 4.0 : 5.6;
+      this.testSteerInput = THREE.MathUtils.damp(this.testSteerInput, rawSteer, steerLambda, dt);
+      if (Math.abs(this.testSteerInput) < 0.002 && rawSteer === 0) this.testSteerInput = 0;
+
+      this.testSpeed = THREE.MathUtils.damp(this.testSpeed, accel * 14, accel !== 0 ? 2.2 : 1.9, dt);
+      const absSpeed = Math.abs(this.testSpeed);
+      if (absSpeed > 0.15) {
+        // Speed-sensitive yaw rate: gentle at crawl speed, smooth & stable at cruising speed
+        const lowSpeedRamp = THREE.MathUtils.clamp(absSpeed / 4.2, 0, 1);
+        const highSpeedCalm = 1 - 0.30 * THREE.MathUtils.clamp((absSpeed - 4.0) / 10.0, 0, 1);
+        const turnRate = 0.96 * lowSpeedRamp * highSpeedCalm;
+        this.testYaw += this.testSteerInput * turnRate * dt * Math.sign(this.testSpeed);
       }
-      // Smoothly turn steering wheel CCW when steering left (+1), CW when right (-1)
-      this.testSteerAngle = THREE.MathUtils.damp(this.testSteerAngle, -steer * 1.25, 8.5, dt);
+      // Steering wheel turns smoothly in sync with the actual wheel angle
+      this.testSteerAngle = -this.testSteerInput * 1.18;
 
       const vx = Math.sin(this.testYaw) * this.testSpeed;
       const vz = Math.cos(this.testYaw) * this.testSpeed;
@@ -3237,6 +3298,7 @@ export class GameEngine {
       this.physics.testCarBody.velocity.z = vz;
       this.physics.testCarBody.quaternion.setFromEuler(0, this.testYaw, 0);
       this.physics.step(dt);
+      this.resolveTestDriveCarCollisions();
 
       const handle = this.vehicleHandles.get(this.testDriveVehicleId);
       if (handle) {
@@ -3252,10 +3314,10 @@ export class GameEngine {
         });
 
         // Smooth FIRST-PERSON driver cockpit camera with damped head-turn, cornering lean, pitch squat & speed FOV
-        this.testCamYaw = THREE.MathUtils.damp(this.testCamYaw, this.testYaw, 10.5, dt);
-        this.testCamLookOffset = THREE.MathUtils.damp(this.testCamLookOffset, steer * 0.14, 3.8, dt);
+        this.testCamYaw = THREE.MathUtils.damp(this.testCamYaw, this.testYaw, 8.5, dt);
+        this.testCamLookOffset = THREE.MathUtils.damp(this.testCamLookOffset, this.testSteerInput * 0.11, 3.6, dt);
         const speedNorm = Math.min(1, Math.abs(this.testSpeed) / 14);
-        this.testCamRoll = THREE.MathUtils.damp(this.testCamRoll, -steer * speedNorm * 0.024, 4.4, dt);
+        this.testCamRoll = THREE.MathUtils.damp(this.testCamRoll, -this.testSteerInput * speedNorm * 0.018, 4.2, dt);
         this.testCamPitch = THREE.MathUtils.damp(this.testCamPitch, accel * 0.012, 4.2, dt);
 
         const targetFov = 64 + speedNorm * 6;
@@ -3660,6 +3722,113 @@ export class GameEngine {
     const h = Math.floor(mins / 60) % 24;
     const m = Math.floor(mins % 60);
     return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+  }
+
+  /**
+   * Solid vehicle-vs-vehicle collision resolution during test drive so traffic cars,
+   * parked customer cars, and the courier van can NEVER pass through the player's car.
+   */
+  private resolveTestDriveCarCollisions() {
+    const body = this.physics.testCarBody;
+    if (!body || !this.testDriveVehicleId) return;
+    const handle = this.vehicleHandles.get(this.testDriveVehicleId);
+    const pHalfX = (handle?.arch.width ?? 1.9) * 0.50;
+    const pHalfZ = (handle?.arch.length ?? 4.4) * 0.49;
+
+    const resolveBox = (
+      ox: number,
+      oz: number,
+      oYaw: number,
+      oHalfX: number,
+      oHalfZ: number,
+      onHit?: () => void
+    ) => {
+      // Conservative oriented-to-AABB envelope for the player car in obstacle's local space
+      const cosP = Math.abs(Math.cos(this.testYaw - oYaw));
+      const sinP = Math.abs(Math.sin(this.testYaw - oYaw));
+      const pEffX = pHalfX * cosP + pHalfZ * sinP;
+      const pEffZ = pHalfZ * cosP + pHalfX * sinP;
+
+      const cosO = Math.cos(oYaw);
+      const sinO = Math.sin(oYaw);
+      const dx = body.position.x - ox;
+      const dz = body.position.z - oz;
+      const lx = dx * cosO - dz * sinO;
+      const lz = dx * sinO + dz * cosO;
+
+      const ex = oHalfX + pEffX;
+      const ez = oHalfZ + pEffZ;
+      const penX = ex - Math.abs(lx);
+      const penZ = ez - Math.abs(lz);
+      if (penX <= 0 || penZ <= 0) return;
+
+      let newLx = lx;
+      let newLz = lz;
+      let nLx = 0;
+      let nLz = 0;
+      if (penX < penZ) {
+        nLx = lx >= 0 ? 1 : -1;
+        newLx = nLx * ex;
+      } else {
+        nLz = lz >= 0 ? 1 : -1;
+        newLz = nLz * ez;
+      }
+      body.position.x = ox + newLx * cosO + newLz * sinO;
+      body.position.z = oz - newLx * sinO + newLz * cosO;
+
+      // Cancel inward speed component so player bumps & slides solidly off other cars
+      const wnX = nLx * cosO + nLz * sinO;
+      const wnZ = -nLx * sinO + nLz * cosO;
+      const fwdX = Math.sin(this.testYaw);
+      const fwdZ = Math.cos(this.testYaw);
+      const vn = (fwdX * wnX + fwdZ * wnZ) * this.testSpeed;
+      if (vn < 0) {
+        this.testSpeed *= 0.25;
+        body.velocity.x = fwdX * this.testSpeed;
+        body.velocity.z = fwdZ * this.testSpeed;
+        const now = performance.now();
+        if (Math.abs(vn) > 1.2 && now - this.lastBumpSoundMs > 420) {
+          this.lastBumpSoundMs = now;
+          this.audio.playHood();
+        }
+      }
+      onHit?.();
+    };
+
+    // 1. Passing traffic cars (stop any hit traffic car immediately so it never clips through)
+    for (let i = 0; i < this.garage.trafficCars.length; i++) {
+      const tc = this.garage.trafficCars[i];
+      resolveBox(tc.mesh.position.x, tc.mesh.position.z, tc.mesh.rotation.y, tc.width * 0.50, tc.length * 0.49, () => {
+        tc.currentSpeed = 0;
+      });
+    }
+
+    // 2. Other customer cars parked or lowered inside bays
+    for (let i = 0; i < this.orders.length; i++) {
+      const v = this.orders[i].vehicle;
+      if (v.id === this.testDriveVehicleId) continue;
+      const arch = VEHICLE_ARCHETYPES.find((a) => a.id === v.archetypeId) || VEHICLE_ARCHETYPES[0];
+      if (v.liftIndex !== null && this.garage.lifts[v.liftIndex]) {
+        const lift = this.garage.lifts[v.liftIndex];
+        if (lift.currentHeight < 1.2) {
+          resolveBox(lift.x, lift.z, lift.group.rotation.y, arch.width * 0.50, arch.length * 0.49);
+        }
+      } else {
+        const slot = this.garage.parkSlots[v.parkSlot % this.garage.parkSlots.length];
+        resolveBox(slot[0], slot[1], slot[2], arch.width * 0.50, arch.length * 0.49);
+      }
+    }
+
+    // 3. Active delivery courier van
+    if (this.courier && this.courier.vanGroup.visible) {
+      resolveBox(
+        this.courier.vanGroup.position.x,
+        this.courier.vanGroup.position.z,
+        this.courier.vanGroup.rotation.y,
+        1.04,
+        2.50
+      );
+    }
   }
 
   /**

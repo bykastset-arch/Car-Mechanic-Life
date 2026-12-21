@@ -38,8 +38,12 @@ export class DeliveryCourier {
 
   private leftLegPivot!: THREE.Group;
   private rightLegPivot!: THREE.Group;
+  private leftKneePivot!: THREE.Group;
+  private rightKneePivot!: THREE.Group;
   private leftArmPivot!: THREE.Group;
   private rightArmPivot!: THREE.Group;
+  private leftForearmPivot!: THREE.Group;
+  private rightForearmPivot!: THREE.Group;
   private bodyRoot!: THREE.Group;
   private carriedBoxGroup!: THREE.Group;
   private cabDriver!: SeatedPersonHandle;
@@ -371,23 +375,39 @@ export class DeliveryCourier {
 
     const buildLeg = (side: -1 | 1) => {
       const p = new THREE.Group();
-      p.position.set(side * 0.12, 0.78, 0);
-      const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.075, 0.68, 10), pantsMat);
-      leg.position.y = -0.34;
-      leg.castShadow = true;
-      p.add(leg);
-      const boot = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.1, 0.24), bootMat);
-      boot.position.set(0, -0.72, -0.04);
+      p.position.set(side * 0.12, 0.80, 0);
+      const hip = new THREE.Mesh(new THREE.SphereGeometry(0.092, 10, 8), pantsMat);
+      p.add(hip);
+      const thigh = new THREE.Mesh(new THREE.CylinderGeometry(0.096, 0.082, 0.36, 10), pantsMat);
+      thigh.position.y = -0.18;
+      thigh.castShadow = true;
+      p.add(thigh);
+
+      const kneePivot = new THREE.Group();
+      kneePivot.position.y = -0.36;
+      p.add(kneePivot);
+      const knee = new THREE.Mesh(new THREE.SphereGeometry(0.08, 8, 8), pantsMat);
+      kneePivot.add(knee);
+      const calf = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.068, 0.34, 10), pantsMat);
+      calf.position.y = -0.17;
+      calf.castShadow = true;
+      kneePivot.add(calf);
+      const boot = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.10, 0.24), bootMat);
+      boot.position.set(0, -0.39, -0.04);
       boot.castShadow = true;
-      p.add(boot);
-      return p;
+      kneePivot.add(boot);
+      return { hipPivot: p, kneePivot };
     };
-    this.leftLegPivot = buildLeg(-1);
-    this.rightLegPivot = buildLeg(1);
+    const lLeg = buildLeg(-1);
+    const rLeg = buildLeg(1);
+    this.leftLegPivot = lLeg.hipPivot;
+    this.leftKneePivot = lLeg.kneePivot;
+    this.rightLegPivot = rLeg.hipPivot;
+    this.rightKneePivot = rLeg.kneePivot;
     this.courierGroup.add(this.leftLegPivot, this.rightLegPivot);
 
     this.bodyRoot = new THREE.Group();
-    this.bodyRoot.position.y = 0.8;
+    this.bodyRoot.position.y = 0.80;
     this.courierGroup.add(this.bodyRoot);
 
     const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.19, 0.56, 14), jacketMat);
@@ -400,17 +420,33 @@ export class DeliveryCourier {
     const buildArm = (side: -1 | 1) => {
       const p = new THREE.Group();
       p.position.set(side * 0.25, 0.54, 0);
-      const sleeve = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.056, 0.44, 10), jacketMat);
-      sleeve.position.y = -0.22;
-      sleeve.castShadow = true;
-      p.add(sleeve);
-      const hand = new THREE.Mesh(new THREE.SphereGeometry(0.052, 8, 8), skinMat);
-      hand.position.y = -0.46;
-      p.add(hand);
-      return p;
+      const shoulder = new THREE.Mesh(new THREE.SphereGeometry(0.075, 10, 8), jacketMat);
+      p.add(shoulder);
+      const upper = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.058, 0.23, 10), jacketMat);
+      upper.position.y = -0.115;
+      upper.castShadow = true;
+      p.add(upper);
+
+      const forePivot = new THREE.Group();
+      forePivot.position.y = -0.23;
+      p.add(forePivot);
+      const elbow = new THREE.Mesh(new THREE.SphereGeometry(0.056, 8, 8), jacketMat);
+      forePivot.add(elbow);
+      const lower = new THREE.Mesh(new THREE.CylinderGeometry(0.056, 0.048, 0.22, 10), jacketMat);
+      lower.position.y = -0.11;
+      lower.castShadow = true;
+      forePivot.add(lower);
+      const hand = new THREE.Mesh(new THREE.SphereGeometry(0.05, 8, 8), skinMat);
+      hand.position.y = -0.24;
+      forePivot.add(hand);
+      return { armPivot: p, forePivot };
     };
-    this.leftArmPivot = buildArm(-1);
-    this.rightArmPivot = buildArm(1);
+    const lArm = buildArm(-1);
+    const rArm = buildArm(1);
+    this.leftArmPivot = lArm.armPivot;
+    this.leftForearmPivot = lArm.forePivot;
+    this.rightArmPivot = rArm.armPivot;
+    this.rightForearmPivot = rArm.forePivot;
     this.bodyRoot.add(this.leftArmPivot, this.rightArmPivot);
 
     // Carried cardboard parcel box
@@ -650,18 +686,26 @@ export class DeliveryCourier {
     const yaw = Math.atan2(-dx, -dz);
     this.courierGroup.rotation.y = this.dampAngle(this.courierGroup.rotation.y, yaw, 9, dt);
 
-    this.walkPhase += dt * 10;
-    const swing = Math.sin(this.walkPhase) * 0.55;
+    this.walkPhase += dt * 9.5;
+    const swing = Math.sin(this.walkPhase) * 0.50;
     this.leftLegPivot.rotation.x = swing;
     this.rightLegPivot.rotation.x = -swing;
+    this.leftKneePivot.rotation.x = -Math.max(0, -Math.sin(this.walkPhase + 0.5) * 0.45);
+    this.rightKneePivot.rotation.x = -Math.max(0, Math.sin(this.walkPhase + 0.5) * 0.45);
     if (this.carriedBoxGroup.visible) {
-      this.leftArmPivot.rotation.x = 1.05;
-      this.rightArmPivot.rotation.x = 1.05;
+      this.leftArmPivot.rotation.x = 0.72;
+      this.rightArmPivot.rotation.x = 0.72;
+      this.leftForearmPivot.rotation.x = 0.75;
+      this.rightForearmPivot.rotation.x = 0.75;
+      this.bodyRoot.rotation.x = -0.06;
     } else {
-      this.leftArmPivot.rotation.x = -swing * 0.5;
-      this.rightArmPivot.rotation.x = swing * 0.5;
+      this.leftArmPivot.rotation.x = -swing * 0.52;
+      this.rightArmPivot.rotation.x = swing * 0.52;
+      this.leftForearmPivot.rotation.x = 0.2 + Math.max(0, -swing) * 0.28;
+      this.rightForearmPivot.rotation.x = 0.2 + Math.max(0, swing) * 0.28;
+      this.bodyRoot.rotation.x = -0.04;
     }
-    this.bodyRoot.position.y = 0.8 + Math.abs(Math.sin(this.walkPhase)) * 0.03;
+    this.bodyRoot.position.y = 0.80 + Math.abs(Math.sin(this.walkPhase)) * 0.028;
     return false;
   }
 
@@ -731,8 +775,13 @@ export class DeliveryCourier {
         this.dropCrateTimer = 7.5;
         this.leftLegPivot.rotation.x = 0;
         this.rightLegPivot.rotation.x = 0;
+        this.leftKneePivot.rotation.x = 0;
+        this.rightKneePivot.rotation.x = 0;
         this.leftArmPivot.rotation.x = 0.2;
         this.rightArmPivot.rotation.x = 0.2;
+        this.leftForearmPivot.rotation.x = 0.16;
+        this.rightForearmPivot.rotation.x = 0.16;
+        this.bodyRoot.rotation.x = 0;
 
         // Credit parts to player inventory!
         if (this.activeItems.length > 0) {
