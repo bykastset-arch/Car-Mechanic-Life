@@ -143,6 +143,18 @@ export function generateCustomerOrder(
   let laborPay = 0;
   let targetPaint: VehicleInstance['targetPaint'] = undefined;
   let doorService: VehicleInstance['doorService'] = undefined;
+  let needsOilService = orderType === 'oil_change' || orderType === 'full_service';
+  let requiredOilItemId: 'oil_synthetic_5w30' | 'oil_sport_10w60' = 'oil_synthetic_5w30';
+  let airFilterNeeded = false;
+
+  const isHeavyOrSport = arch.type === 'sports' || arch.type === 'suv' || arch.type === 'truck';
+  const canUseDiscSet =
+    arch.type === 'modern_sedan' || arch.type === 'sports' || arch.type === 'suv' || arch.type === 'truck';
+
+  const applyDiscSet = () => {
+    subsystems.brakes.requiredItemId = 'brake_disc_set';
+    subsystems.brakes.faultDescription = 'Износ и биение вентилируемых тормозных дисков';
+  };
 
   const pickTargetPaint = () => {
     const candidates = PAINT_PALETTE.filter((p) => p.hex.toLowerCase() !== color.toLowerCase());
@@ -151,16 +163,34 @@ export function generateCustomerOrder(
   };
 
   if (orderType === 'oil_change') {
-    title = 'Замена масла и фильтра';
-    description = 'Плановое ТО: поднимите авто, слейте старое масло, замените фильтр и залейте свежее.';
-    laborPay = 210 + Math.round(arch.basePrice * 0.25);
+    if (isHeavyOrSport && Math.random() < 0.65) {
+      requiredOilItemId = 'oil_sport_10w60';
+      title = 'Замена гоночного масла 10W-60';
+      description = 'Высоконагруженный мотор: слейте старое масло, замените фильтр и залейте гоночное масло 10W-60.';
+      laborPay = 250 + Math.round(arch.basePrice * 0.28);
+    } else {
+      title = 'Замена масла и фильтра';
+      description = 'Плановое ТО: поднимите авто, слейте старое масло, замените фильтр и залейте свежее.';
+      laborPay = 210 + Math.round(arch.basePrice * 0.25);
+    }
+    if (Math.random() < 0.55) {
+      airFilterNeeded = true;
+      description += ' Также замените загрязнённый воздушный фильтр.';
+    }
   } else if (orderType === 'brake_service') {
-    title = 'Замена тормозных колодок';
-    description = 'Скрип при торможении. Снимите колёса, проверьте диски и замените изношенные колодки.';
+    if (canUseDiscSet && Math.random() < 0.52) {
+      title = 'Замена тормозных дисков';
+      description = 'Биение руля при торможении. Снимите колёса и установите новые вентилируемые тормозные диски.';
+      applyDiscSet();
+      laborPay = 330 + Math.round(arch.basePrice * 0.38);
+    } else {
+      title = 'Замена тормозных колодок';
+      description = 'Скрип при торможении. Снимите колёса, проверьте диски и замените изношенные колодки.';
+      laborPay = 280 + Math.round(arch.basePrice * 0.35);
+    }
     subsystems.brakes.condition = randInt(14, 34);
     subsystems.brakes.targetFault = true;
     subsystems.brakes.isHidden = false;
-    laborPay = 280 + Math.round(arch.basePrice * 0.35);
   } else if (orderType === 'battery_replace') {
     title = 'Замена аккумулятора';
     description = 'Автомобиль плохо заводится по утрам. Откройте капот, проверьте и замените АКБ.';
@@ -176,6 +206,7 @@ export function generateCustomerOrder(
     subsystems.electronics.condition = randInt(25, 45);
     subsystems.electronics.targetFault = true;
     subsystems.electronics.isHidden = true;
+    airFilterNeeded = true;
     laborPay = 420 + Math.round(arch.basePrice * 0.48);
   } else if (orderType === 'suspension_repair') {
     title = 'Ремонт подвески';
@@ -235,7 +266,10 @@ export function generateCustomerOrder(
     laborPay = 480 + Math.round(arch.basePrice * 0.48);
   } else if (orderType === 'turbo_tune') {
     title = 'Тюнинг и подготовка к треку';
-    description = 'Спорткар готовится к трек-дню: обслужите двигатель, усиленное охлаждение и тормозную систему.';
+    description = 'Спорткар готовится к трек-дню: двигатель, охлаждение, вентилируемые диски, воздушный фильтр и гоночное масло 10W-60.';
+    needsOilService = true;
+    requiredOilItemId = 'oil_sport_10w60';
+    airFilterNeeded = true;
     subsystems.engine.condition = randInt(28, 46);
     subsystems.engine.targetFault = true;
     subsystems.engine.isHidden = true;
@@ -245,10 +279,14 @@ export function generateCustomerOrder(
     subsystems.brakes.condition = randInt(20, 36);
     subsystems.brakes.targetFault = true;
     subsystems.brakes.isHidden = false;
-    laborPay = 620 + Math.round(arch.basePrice * 0.56);
+    if (canUseDiscSet) applyDiscSet();
+    laborPay = 660 + Math.round(arch.basePrice * 0.56);
   } else if (orderType === 'rally_prep') {
     title = 'Подготовка к ралли';
-    description = 'Замена раллийной подвески, комплекта шин и тормозных колодок перед спец-участком.';
+    description = 'Замена раллийной подвески, комплекта шин, колодок, воздушного фильтра и гоночного масла 10W-60.';
+    needsOilService = true;
+    requiredOilItemId = 'oil_sport_10w60';
+    airFilterNeeded = true;
     subsystems.suspension.condition = randInt(16, 36);
     subsystems.suspension.targetFault = true;
     subsystems.suspension.isHidden = false;
@@ -261,10 +299,11 @@ export function generateCustomerOrder(
     if (Math.random() < 0.45) {
       targetPaint = pickTargetPaint();
     }
-    laborPay = 590 + Math.round(arch.basePrice * 0.52);
+    laborPay = 630 + Math.round(arch.basePrice * 0.52);
   } else if (orderType === 'offroad_lift') {
     title = 'Внедорожная подготовка 4x4';
-    description = 'Усиление внедорожника для бездорожья: стойки подвески, шины и обслуживание трансмиссии.';
+    description = 'Усиление внедорожника для бездорожья: стойки подвески, шины, трансмиссия и новый воздушный фильтр.';
+    airFilterNeeded = true;
     subsystems.suspension.condition = randInt(18, 36);
     subsystems.suspension.targetFault = true;
     subsystems.suspension.isHidden = false;
@@ -357,6 +396,7 @@ export function generateCustomerOrder(
     subsystems.brakes.condition = randInt(28, 48);
     subsystems.brakes.targetFault = true;
     subsystems.brakes.isHidden = true;
+    if (canUseDiscSet && Math.random() < 0.5) applyDiscSet();
     laborPay = 530 + Math.round(arch.basePrice * 0.48);
   } else if (orderType === 'rust_weld') {
     doorService = { damaged: true, stage: 'idle' };
@@ -369,7 +409,10 @@ export function generateCustomerOrder(
     laborPay = 580 + Math.round(arch.basePrice * 0.52);
   } else if (orderType === 'twin_turbo_build') {
     title = 'Сборка твин-турбо кита (Stage 2)';
-    description = 'Премиальный тюнинг мощности: обслужите двигатель, усиленное охлаждение и блок управления ЭБУ.';
+    description = 'Премиальный тюнинг: двигатель, охлаждение, ЭБУ, воздушный фильтр и гоночное масло 10W-60.';
+    needsOilService = true;
+    requiredOilItemId = 'oil_sport_10w60';
+    airFilterNeeded = true;
     subsystems.engine.condition = randInt(18, 36);
     subsystems.engine.targetFault = true;
     subsystems.engine.isHidden = false;
@@ -379,7 +422,7 @@ export function generateCustomerOrder(
     subsystems.electronics.condition = randInt(22, 40);
     subsystems.electronics.targetFault = true;
     subsystems.electronics.isHidden = true;
-    laborPay = 980 + Math.round(arch.basePrice * 0.62);
+    laborPay = 1020 + Math.round(arch.basePrice * 0.62);
   } else if (orderType === 'carbon_aero_kit') {
     targetPaint = pickTargetPaint();
     title = `Карбоновый обвес и трек-подвеска (${targetPaint.name})`;
@@ -408,7 +451,10 @@ export function generateCustomerOrder(
     laborPay = 1050 + Math.round(arch.basePrice * 0.64);
   } else if (orderType === 'v12_overhaul') {
     title = 'Капитальный ремонт двигателя V12/V16';
-    description = 'Флагманский проект: полная переборка мотора, трансмиссии, охлаждения и диагностика электроники.';
+    description = 'Флагманский проект: переборка мотора, трансмиссии, охлаждения, ЭБУ, воздушный фильтр и гоночное масло 10W-60.';
+    needsOilService = true;
+    requiredOilItemId = 'oil_sport_10w60';
+    airFilterNeeded = true;
     subsystems.engine.condition = randInt(14, 30);
     subsystems.engine.targetFault = true;
     subsystems.engine.isHidden = false;
@@ -421,13 +467,14 @@ export function generateCustomerOrder(
     subsystems.electronics.condition = randInt(22, 38);
     subsystems.electronics.targetFault = true;
     subsystems.electronics.isHidden = true;
-    laborPay = 1480 + Math.round(arch.basePrice * 0.72);
+    laborPay = 1540 + Math.round(arch.basePrice * 0.72);
   } else if (orderType === 'hypercar_carbon_brakes') {
     title = 'Карбон-керамика и настройка гиперкара';
-    description = 'Спортпакет для флагмана: замена тормозной системы, спортивных шин, подвески и настройка АКБ.';
+    description = 'Спортпакет: вентилируемые тормозные диски, спортивные шины, подвеска и настройка АКБ.';
     subsystems.brakes.condition = randInt(12, 28);
     subsystems.brakes.targetFault = true;
     subsystems.brakes.isHidden = false;
+    if (canUseDiscSet) applyDiscSet();
     subsystems.tires.condition = randInt(14, 30);
     subsystems.tires.targetFault = true;
     subsystems.tires.isHidden = false;
@@ -440,9 +487,17 @@ export function generateCustomerOrder(
     laborPay = 1380 + Math.round(arch.basePrice * 0.68);
   } else {
     title = 'Комплексное обслуживание';
-    description = 'Полная проверка авто: замена масла, диагностика скрытых дефектов, тормоза и АКБ.';
+    if (isHeavyOrSport && Math.random() < 0.6) {
+      requiredOilItemId = 'oil_sport_10w60';
+    }
+    airFilterNeeded = true;
+    description =
+      requiredOilItemId === 'oil_sport_10w60'
+        ? 'Полная проверка авто: гоночное масло 10W-60, воздушный фильтр, диагностика скрытых дефектов, тормоза и АКБ.'
+        : 'Полная проверка авто: замена масла, воздушного фильтра, диагностика скрытых дефектов, тормоза и АКБ.';
     subsystems.brakes.condition = randInt(20, 38);
     subsystems.brakes.targetFault = true;
+    if (canUseDiscSet && Math.random() < 0.45) applyDiscSet();
     subsystems.battery.condition = randInt(25, 44);
     subsystems.battery.targetFault = true;
     subsystems.battery.isHidden = true;
@@ -455,7 +510,7 @@ export function generateCustomerOrder(
     if (Math.random() < 0.4) {
       targetPaint = pickTargetPaint();
     }
-    laborPay = 650 + Math.round(arch.basePrice * 0.55);
+    laborPay = 680 + Math.round(arch.basePrice * 0.55);
   }
 
   // Occasionally add a subtle extra hidden fault for realism
@@ -487,11 +542,14 @@ export function generateCustomerOrder(
     subsystems,
     hoodOpen: false,
     oilService: {
-      oldOilDrained: orderType !== 'oil_change' && orderType !== 'full_service',
-      filterReplaced: orderType !== 'oil_change' && orderType !== 'full_service',
-      newOilFilled: orderType !== 'oil_change' && orderType !== 'full_service',
-      level: orderType === 'oil_change' || orderType === 'full_service' ? randInt(32, 58) : 92,
-      quality: orderType === 'oil_change' || orderType === 'full_service' ? randInt(12, 32) : 88,
+      oldOilDrained: !needsOilService,
+      filterReplaced: !needsOilService,
+      newOilFilled: !needsOilService,
+      level: needsOilService ? randInt(32, 58) : 92,
+      quality: needsOilService ? randInt(12, 32) : 88,
+      requiredOilItemId: needsOilService ? requiredOilItemId : undefined,
+      airFilterNeeded,
+      airFilterReplaced: !airFilterNeeded,
     },
     brakeService: {
       wheelRemoved: { fl: false, fr: false, rl: false, rr: false },

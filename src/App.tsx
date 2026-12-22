@@ -25,6 +25,7 @@ import { CharacterPortrait } from './components/CharacterPortrait';
 import { GamePanels } from './components/GamePanels';
 import { LoadingScreen } from './components/LoadingScreen';
 import { MainMenu } from './components/MainMenu';
+import { ManualRepairModal } from './components/ManualRepairModal';
 import { Minimap } from './components/Minimap';
 import { RepairDrawer } from './components/RepairDrawer';
 import { TutorialOverlay } from './components/TutorialOverlay';
@@ -402,8 +403,15 @@ export default function App() {
             />
           )}
 
+          {/* Interactive Manual Bolt-by-Bolt Repair Workbench */}
+          {snap.manualRepairTarget && !snap.testDriving && (
+            <ManualRepairModal snap={snap} engine={engine} />
+          )}
+
           {/* First-Time Onboarding Tutorial */}
-          {panel === 'none' && <TutorialOverlay snap={snap} engine={engine} />}
+          {panel === 'none' && !snap.manualRepairTarget && (
+            <TutorialOverlay snap={snap} engine={engine} />
+          )}
 
           {/* Collapsible Bottom Control Dock */}
           {!snap.testDriving && (

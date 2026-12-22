@@ -89,6 +89,9 @@ export interface OilServiceState {
   newOilFilled: boolean;
   level: number; // 0..100
   quality: number; // 0..100
+  requiredOilItemId?: 'oil_synthetic_5w30' | 'oil_sport_10w60';
+  airFilterNeeded?: boolean;
+  airFilterReplaced?: boolean;
 }
 
 export interface BrakeServiceState {
@@ -108,6 +111,28 @@ export interface PaintTargetState {
   hex: string;
   name: string;
   painted: boolean;
+}
+
+export type ManualRepairKind =
+  | 'door'
+  | 'cooling'
+  | 'battery'
+  | 'engine'
+  | 'suspension'
+  | 'transmission'
+  | 'electronics'
+  | 'body'
+  | 'tires'
+  | 'wheel'
+  | 'brake'
+  | 'oil_pan'
+  | 'oil_filter'
+  | 'air_filter';
+
+export interface ManualRepairTarget {
+  vehicleId: string;
+  kind: ManualRepairKind;
+  corner?: WheelCorner;
 }
 
 export interface VehicleInstance {
@@ -187,6 +212,7 @@ export interface CustomerOrder {
   status: OrderStatus;
   assignedEmployeeId: string | null;
   assignedProgress: number; // 0..100
+  employeePartsPurchased?: boolean;
   createdDay: number;
   completedDay?: number;
   earnedTotal?: number;
@@ -462,4 +488,5 @@ export interface GameUISnapshot {
   employeeStatuses: EmployeeStatusSnapshot[];
   delivery: DeliveryStatusSnapshot;
   garageFaults: GarageFault[];
+  manualRepairTarget: ManualRepairTarget | null;
 }

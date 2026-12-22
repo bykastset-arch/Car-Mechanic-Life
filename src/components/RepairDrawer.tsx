@@ -12,6 +12,7 @@ import {
   Paintbrush,
   Play,
   ShoppingCart,
+  Wrench,
   X,
 } from 'lucide-react';
 import { GameEngine } from '../game/GameEngine';
@@ -61,29 +62,48 @@ export function RepairDrawer({ snap, engine, onOpenDiagnostic, onOpenShop }: Rep
   const v = order.vehicle;
   const liftHeight = v.liftIndex !== null ? snap.liftHeights[v.liftIndex] || 0 : 0;
   const completion = engine.getOrderCompletionInfo(order);
-  const needOil = order.orderType === 'oil_change' || order.orderType === 'full_service';
+  const needOil =
+    order.orderType === 'oil_change' ||
+    order.orderType === 'full_service' ||
+    Boolean(v.oilService.requiredOilItemId);
+  const needAirFilter = Boolean(v.oilService.airFilterNeeded);
   const needDoor = Boolean(v.doorService?.damaged);
   const needPaint = Boolean(v.targetPaint);
-  const oilCount = (snap.inventory['oil_synthetic_5w30'] || 0) + (snap.inventory['oil_sport_10w60'] || 0);
+  const reqOilId = v.oilService.requiredOilItemId || 'oil_synthetic_5w30';
+  const oilRequiresSport = reqOilId === 'oil_sport_10w60';
+  const oilCount = oilRequiresSport
+    ? snap.inventory['oil_sport_10w60'] || 0
+    : (snap.inventory['oil_synthetic_5w30'] || 0) + (snap.inventory['oil_sport_10w60'] || 0);
   const filterCount = snap.inventory['filter_oil_std'] || 0;
-  const padsCount = snap.inventory['brake_pads_set'] || 0;
+  const airFilterCount = snap.inventory['filter_air_std'] || 0;
+  const reqBrakeId = v.subsystems.brakes.requiredItemId || 'brake_pads_set';
+  const brakeIsDisc = reqBrakeId === 'brake_disc_set';
+  const brakePartCount = snap.inventory[reqBrakeId] || 0;
   const doorCount = snap.inventory['door_panel_std'] || 0;
   const paintCount = snap.inventory['paint_spray_kit'] || 0;
 
-  const oilItem = SHOP_ITEMS.find((i) => i.id === 'oil_synthetic_5w30');
+  const oilItem = SHOP_ITEMS.find((i) => i.id === reqOilId);
   const filterItem = SHOP_ITEMS.find((i) => i.id === 'filter_oil_std');
+  const airFilterItem = SHOP_ITEMS.find((i) => i.id === 'filter_air_std');
+  const brakeItem = SHOP_ITEMS.find((i) => i.id === reqBrakeId);
   const doorItem = SHOP_ITEMS.find((i) => i.id === 'door_panel_std');
   const paintItem = SHOP_ITEMS.find((i) => i.id === 'paint_spray_kit');
 
   // Overall repair progress bar calculation
   const targetFaults = (Object.keys(v.subsystems) as SubsystemKey[]).filter((k) => v.subsystems[k].targetFault);
-  const totalTasks = (needOil ? 3 : 0) + (needDoor ? 1 : 0) + (needPaint ? 1 : 0) + targetFaults.length;
+  const totalTasks =
+    (needOil ? 3 : 0) +
+    (needAirFilter ? 1 : 0) +
+    (needDoor ? 1 : 0) +
+    (needPaint ? 1 : 0) +
+    targetFaults.length;
   const doneTasks =
     (needOil
       ? (v.oilService.oldOilDrained ? 1 : 0) +
         (v.oilService.filterReplaced ? 1 : 0) +
         (v.oilService.newOilFilled ? 1 : 0)
       : 0) +
+    (needAirFilter && v.oilService.airFilterReplaced ? 1 : 0) +
     (needDoor && v.doorService?.stage === 'verified' ? 1 : 0) +
     (needPaint && v.targetPaint?.painted ? 1 : 0) +
     targetFaults.filter((k) => v.subsystems[k].repaired || v.subsystems[k].condition >= 85).length;
@@ -301,15 +321,15 @@ export function RepairDrawer({ snap, engine, onOpenDiagnostic, onOpenShop }: Rep
             </div>
             <div className="flex items-center justify-between gap-2 flex-wrap text-[10px] font-mono text-slate-400">
               <span>
-                На складе: масло ({oilCount}) · фильтр ({filterCount})
+                {oilRequiresSport ? 'Нужно: 10W-60' : 'На складе: масло'} ({oilCount}) · фильтр ({filterCount})
               </span>
               <div className="flex items-center gap-2">
                 {oilCount === 0 && (
                   <button
-                    onClick={() => engine.buyShopItem('oil_synthetic_5w30', 1, true)}
+                    onClick={() => engine.buyShopItem(reqOilId, 1, true)}
                     className="text-amber-400 hover:underline cursor-pointer"
                   >
-                    + Масло (${oilItem?.price ?? 45})
+                    + {oilRequiresSport ? 'Масло 10W-60' : 'Масло'} (${oilItem?.price ?? (oilRequiresSport ? 85 : 45)})
                   </button>
                 )}
                 {filterCount === 0 && (
@@ -342,7 +362,9 @@ export function RepairDrawer({ snap, engine, onOpenDiagnostic, onOpenShop }: Rep
                   part: 'oil_filter',
                 },
                 {
-                  label: '3. Горловина — залить свежее масло',
+                  label: oilRequiresSport
+                    ? '3. Горловина — залить гоночное масло 10W-60'
+                    : '3. Горловина — залить свежее масло',
                   done: v.oilService.newOilFilled,
                   focus: 'engine' as const,
                   part: 'oil_cap',
@@ -360,19 +382,77 @@ export function RepairDrawer({ snap, engine, onOpenDiagnostic, onOpenShop }: Rep
                   {step.done ? (
                     <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                   ) : (
-                    <button
-                      onClick={() => {
-                        engine.focusInspectVehicle(v.id, step.focus);
-                        engine.highlightPart(v.id, step.part);
-                      }}
-                      className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-sky-500/20 hover:bg-sky-500/35 text-[10px] text-sky-300 cursor-pointer shrink-0"
-                    >
-                      <Eye className="w-3 h-3" /> Показать
-                    </button>
+                    <div className="flex items-center gap-1 shrink-0">
+                      {(step.part === 'oil_pan' || step.part === 'oil_filter') && (
+                        <button
+                          onClick={() =>
+                            engine.openManualRepair({
+                              vehicleId: v.id,
+                              kind: step.part === 'oil_pan' ? 'oil_pan' : 'oil_filter',
+                            })
+                          }
+                          className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/35 text-[10px] font-semibold text-amber-300 cursor-pointer"
+                        >
+                          <Wrench className="w-3 h-3" /> Вручную
+                        </button>
+                      )}
+                      <button
+                        onClick={() => {
+                          engine.focusInspectVehicle(v.id, step.focus);
+                          engine.highlightPart(v.id, step.part);
+                        }}
+                        className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-sky-500/20 hover:bg-sky-500/35 text-[10px] text-sky-300 cursor-pointer"
+                      >
+                        <Eye className="w-3 h-3" /> 3D
+                      </button>
+                    </div>
                   )}
                 </div>
               ))}
             </div>
+          </div>
+        )}
+
+        {/* Air Filter Replacement Card */}
+        {needAirFilter && (
+          <div className="p-3 rounded-lg bg-[#141a24] border border-sky-500/35 space-y-2">
+            <div className="flex items-center justify-between">
+              <div className="text-xs font-bold text-sky-300">Воздушный фильтр AirGuard</div>
+              {v.oilService.airFilterReplaced ? (
+                <span className="text-[10px] font-mono text-emerald-400 flex items-center gap-1">
+                  <CheckCircle2 className="w-3.5 h-3.5" /> Заменён
+                </span>
+              ) : (
+                <span className="text-[10px] font-mono text-slate-400">
+                  На складе: {airFilterCount}
+                </span>
+              )}
+            </div>
+            {!v.oilService.airFilterReplaced && (
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {airFilterCount === 0 ? (
+                  <button
+                    onClick={() => engine.buyShopItem('filter_air_std', 1, true)}
+                    className="flex-1 py-1.5 px-2.5 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 text-[11px] font-bold cursor-pointer"
+                  >
+                    Купить фильтр (${airFilterItem?.price ?? 28})
+                  </button>
+                ) : (
+                  <button
+                    onClick={() => engine.replaceAirFilter(v.id)}
+                    className="flex-1 py-1.5 px-2.5 rounded bg-sky-500 hover:bg-sky-400 text-slate-950 text-[11px] font-bold cursor-pointer"
+                  >
+                    Заменить фильтр
+                  </button>
+                )}
+                <button
+                  onClick={() => engine.openManualRepair({ vehicleId: v.id, kind: 'air_filter' })}
+                  className="flex items-center gap-1 py-1.5 px-2.5 rounded bg-amber-500/20 hover:bg-amber-500/35 text-[11px] font-semibold text-amber-300 cursor-pointer"
+                >
+                  <Wrench className="w-3 h-3" /> Вручную
+                </button>
+              </div>
+            )}
           </div>
         )}
 
@@ -428,12 +508,20 @@ export function RepairDrawer({ snap, engine, onOpenDiagnostic, onOpenShop }: Rep
                   </div>
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-[11px] text-slate-200 leading-tight">{stageInfo.label}</span>
-                    <button
-                      onClick={() => engine.guideToFault(v.id, 'door')}
-                      className="flex items-center gap-1 px-2 py-1 rounded bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/30 text-[10px] font-semibold text-sky-200 cursor-pointer shrink-0 whitespace-nowrap"
-                    >
-                      <Eye className="w-3 h-3" /> Показать в 3D
-                    </button>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        onClick={() => engine.openManualRepair({ vehicleId: v.id, kind: 'door' })}
+                        className="flex items-center gap-1 px-2 py-1 rounded bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/40 text-[10px] font-semibold text-amber-200 cursor-pointer whitespace-nowrap"
+                      >
+                        <Wrench className="w-3 h-3" /> Вручную
+                      </button>
+                      <button
+                        onClick={() => engine.guideToFault(v.id, 'door')}
+                        className="flex items-center gap-1 px-2 py-1 rounded bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/30 text-[10px] font-semibold text-sky-200 cursor-pointer whitespace-nowrap"
+                      >
+                        <Eye className="w-3 h-3" /> 3D
+                      </button>
+                    </div>
                   </div>
                 </div>
               )}
@@ -577,13 +665,15 @@ export function RepairDrawer({ snap, engine, onOpenDiagnostic, onOpenShop }: Rep
             </button>
           </div>
           <div className="flex items-center justify-between text-[10px] font-mono text-slate-400">
-            <span>Колодки на складе: {padsCount}</span>
-            {padsCount === 0 && (
+            <span>
+              {brakeIsDisc ? 'Торм. диски на складе' : 'Колодки на складе'}: {brakePartCount}
+            </span>
+            {brakePartCount === 0 && (
               <button
-                onClick={() => engine.buyShopItem('brake_pads_set', 1, true)}
+                onClick={() => engine.buyShopItem(reqBrakeId, 1, true)}
                 className="text-amber-400 hover:underline cursor-pointer"
               >
-                + Купить ($65)
+                + Купить (${brakeItem?.price ?? (brakeIsDisc ? 110 : 65)})
               </button>
             )}
           </div>
@@ -621,15 +711,30 @@ export function RepairDrawer({ snap, engine, onOpenDiagnostic, onOpenShop }: Rep
                     </span>
                   </div>
                   <div className="text-[10px] text-slate-300 leading-tight">{nextTapText}</div>
-                  <button
-                    onClick={() => {
-                      engine.focusInspectVehicle(v.id, `wheel_${c}`);
-                      engine.highlightPart(v.id, targetPart);
-                    }}
-                    className="w-full py-1 rounded bg-[#1d2533] hover:bg-[#273144] border border-white/10 text-[10px] text-sky-300 flex items-center justify-center gap-1 cursor-pointer"
-                  >
-                    <Eye className="w-3 h-3" /> Показать
-                  </button>
+                  <div className="flex gap-1">
+                    <button
+                      onClick={() =>
+                        engine.openManualRepair({
+                          vehicleId: v.id,
+                          kind: removed && !assembled ? 'brake' : 'wheel',
+                          corner: c,
+                        })
+                      }
+                      className="flex-1 py-1 rounded bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/35 text-[10px] font-semibold text-amber-200 flex items-center justify-center gap-1 cursor-pointer"
+                    >
+                      <Wrench className="w-3 h-3" /> Вручную
+                    </button>
+                    <button
+                      onClick={() => {
+                        engine.focusInspectVehicle(v.id, `wheel_${c}`);
+                        engine.highlightPart(v.id, targetPart);
+                      }}
+                      className="px-2 py-1 rounded bg-[#1d2533] hover:bg-[#273144] border border-white/10 text-[10px] text-sky-300 flex items-center justify-center cursor-pointer"
+                      title="Показать в 3D"
+                    >
+                      <Eye className="w-3 h-3" />
+                    </button>
+                  </div>
                 </div>
               );
             })}
@@ -775,12 +880,15 @@ export function RepairDrawer({ snap, engine, onOpenDiagnostic, onOpenShop }: Rep
                     <div className="text-[11px] text-slate-300 leading-tight">
                       Нажмите на ещё не готовое колесо (без ✓), снимите его и нажмите на тормозной суппорт.
                     </div>
-                    {padsCount === 0 && (
+                    {brakePartCount === 0 && (
                       <button
-                        onClick={() => engine.buyShopItem('brake_pads_set', 1, true)}
+                        onClick={() => engine.buyShopItem(reqBrakeId, 1, true)}
                         className="w-full flex items-center justify-center gap-1.5 py-1.5 rounded bg-sky-500 hover:bg-sky-400 text-slate-950 text-[11px] font-bold cursor-pointer"
                       >
-                        <ShoppingCart className="w-3 h-3" /> Купить комплект колодок ($65)
+                        <ShoppingCart className="w-3 h-3" />{' '}
+                        {brakeIsDisc
+                          ? `Купить тормозные диски ($${brakeItem?.price ?? 110})`
+                          : `Купить комплект колодок ($${brakeItem?.price ?? 65})`}
                       </button>
                     )}
                   </div>
@@ -808,12 +916,20 @@ export function RepairDrawer({ snap, engine, onOpenDiagnostic, onOpenShop }: Rep
                         </div>
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-[11px] text-slate-200 leading-tight">{stageInfo.label}</span>
-                          <button
-                            onClick={() => engine.guideToFault(v.id, key)}
-                            className="flex items-center gap-1 px-2 py-1 rounded bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/30 text-[10px] font-semibold text-sky-200 cursor-pointer shrink-0 whitespace-nowrap"
-                          >
-                            <Eye className="w-3 h-3" /> Показать в 3D
-                          </button>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              onClick={() => engine.openManualRepair({ vehicleId: v.id, kind: key })}
+                              className="flex items-center gap-1 px-2 py-1 rounded bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/40 text-[10px] font-semibold text-amber-200 cursor-pointer whitespace-nowrap"
+                            >
+                              <Wrench className="w-3 h-3" /> Вручную
+                            </button>
+                            <button
+                              onClick={() => engine.guideToFault(v.id, key)}
+                              className="flex items-center gap-1 px-2 py-1 rounded bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/30 text-[10px] font-semibold text-sky-200 cursor-pointer whitespace-nowrap"
+                            >
+                              <Eye className="w-3 h-3" /> 3D
+                            </button>
+                          </div>
                         </div>
                       </div>
                     )}

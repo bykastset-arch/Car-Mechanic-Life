@@ -32,9 +32,11 @@ import {
   GameSettings,
   GameUISnapshot,
   HoverTarget,
+  ManualRepairTarget,
   MinimapEntity,
   MissionDef,
   PlayerProgress,
+  RepairStepStage,
   SubsystemKey,
   VehicleInstance,
   WeatherType,
@@ -153,6 +155,7 @@ export class GameEngine {
   private snapshotAccum = 0;
   private autosaveAccum = 0;
   private weatherTimer = 75;
+  private empNoFundsWarned = new Set<string>();
 
   // Test drive state
   private testDriving = false;
@@ -172,6 +175,9 @@ export class GameEngine {
   // Dedicated showcase car on title screen when saved lifts are empty
   private menuShowcaseHandle: VehicleVisualHandle | null = null;
   private menuShowcaseSavedLiftHeight: number | null = null;
+
+  // Interactive manual bolt-by-bolt & drag repair workbench
+  private manualRepairTarget: ManualRepairTarget | null = null;
 
   // Bound event listeners
   private onResizeBound = () => this.handleResize();
@@ -612,6 +618,35 @@ export class GameEngine {
     this.clearPartHighlight();
     this.guidedSubsystem = null;
     this.emitSnapshot();
+  }
+
+  private isHighlightedPartCompleted(v: VehicleInstance, partId: string): boolean {
+    if (partId === 'oil_pan') return !!v.oilService.oldOilDrained;
+    if (partId === 'oil_filter') return !!v.oilService.filterReplaced;
+    if (partId === 'oil_cap') return !!v.oilService.newOilFilled;
+    if (partId === 'door_left') return !v.doorService?.damaged || v.doorService.stage === 'verified';
+    if (partId === 'body') {
+      return this.guidedSubsystem === 'paint'
+        ? !!v.targetPaint?.painted
+        : !!v.subsystems.body?.repaired;
+    }
+    if (partId.startsWith('brake_')) {
+      const c = partId.slice(6) as WheelCorner;
+      return !!v.brakeService.padsReplaced[c] && !!(v.brakeService.caliperAssembled?.[c]);
+    }
+    if (partId.startsWith('suspension_')) {
+      return !!v.subsystems.suspension?.repaired;
+    }
+    if (partId.startsWith('wheel_')) {
+      const c = partId.slice(6) as WheelCorner;
+      if (this.guidedSubsystem === 'tires') return !!v.subsystems.tires?.repaired && !v.brakeService.wheelRemoved[c];
+      if (this.guidedSubsystem === 'brakes') return !!v.subsystems.brakes?.repaired && !v.brakeService.wheelRemoved[c];
+      if (this.guidedSubsystem === 'suspension') return !!v.subsystems.suspension?.repaired && !v.brakeService.wheelRemoved[c];
+      return false;
+    }
+    const sub = v.subsystems[partId as SubsystemKey];
+    if (sub) return !!sub.repaired;
+    return false;
   }
 
   private syncVehicleVisuals(v: VehicleInstance) {
@@ -1270,11 +1305,13 @@ export class GameEngine {
         v.targetPaint.painted = true;
         this.gainXp(65);
         this.clearPartHighlight();
+        if (this.guidedSubsystem === 'paint') this.guidedSubsystem = null;
         this.showToast(`Автомобиль перекрашен в цвет «${v.targetPaint.name}»! +65 XP`, 'success');
       } else {
         this.showToast(`Кузов перекрашен! Клиент просит цвет «${v.targetPaint.name}».`, 'info');
       }
     } else {
+      if (this.highlightedPartId === 'body') this.clearPartHighlight();
       this.showToast('Кузов автомобиля успешно перекрашен!', 'success');
     }
     this.progress.partsReplaced += 1;
@@ -1311,6 +1348,7 @@ export class GameEngine {
     } else if (ds.stage === 'installed') {
       ds.stage = 'verified';
       this.clearPartHighlight();
+      if (this.guidedSubsystem === 'door') this.guidedSubsystem = null;
       this.gainXp(60);
       this.audio.playScanBeep();
       this.showToast('Водительская дверь заменена и проверена! +60 XP', 'success');
@@ -1399,6 +1437,10 @@ export class GameEngine {
     ord.vehicle.brakeService.caliperAssembled[corner] = true;
     this.syncVehicleVisuals(ord.vehicle);
     this.audio.playWrench();
+    if (this.highlightedPartId === `brake_${corner}`) this.clearPartHighlight();
+    if (ord.vehicle.subsystems.brakes.repaired && this.guidedSubsystem === 'brakes') {
+      this.guidedSubsystem = null;
+    }
     const doneCount = Object.values(ord.vehicle.brakeService.padsReplaced).filter(Boolean).length;
     if (doneCount < 2) {
       this.showToast(`Суппорт (${corner.toUpperCase()}) собран! Заменено ${doneCount}/2 — выберите другое колесо.`, 'success');
@@ -1430,6 +1472,9 @@ export class GameEngine {
         if (h.oilStream) h.oilStream.visible = false;
       }, 1400);
     }
+    if (this.highlightedPartId === 'oil_pan') {
+      this.clearPartHighlight();
+    }
     this.audio.playOilPour();
     this.showToast('Старое моторное масло слито', 'success');
     this.emitSnapshot();
@@ -1450,6 +1495,9 @@ export class GameEngine {
     this.inventory['filter_oil_std'] -= 1;
     ord.vehicle.oilService.filterReplaced = true;
     this.progress.partsReplaced += 1;
+    if (this.highlightedPartId === 'oil_filter') {
+      this.clearPartHighlight();
+    }
     this.audio.playWrench();
     this.gainXp(25);
     this.showToast('Установлен новый масляный фильтр', 'success');
@@ -1463,14 +1511,25 @@ export class GameEngine {
       this.showToast('Сначала замените масляный фильтр!', 'warn');
       return;
     }
-    const oilKey = (this.inventory['oil_synthetic_5w30'] || 0) > 0
-      ? 'oil_synthetic_5w30'
-      : (this.inventory['oil_sport_10w60'] || 0) > 0
-      ? 'oil_sport_10w60'
-      : null;
+    const reqOil = ord.vehicle.oilService.requiredOilItemId;
+    const oilKey =
+      reqOil === 'oil_sport_10w60'
+        ? (this.inventory['oil_sport_10w60'] || 0) > 0
+          ? 'oil_sport_10w60'
+          : null
+        : (this.inventory['oil_synthetic_5w30'] || 0) > 0
+        ? 'oil_synthetic_5w30'
+        : (this.inventory['oil_sport_10w60'] || 0) > 0
+        ? 'oil_sport_10w60'
+        : null;
     if (!oilKey) {
       this.audio.playError();
-      this.showToast('Нет моторного масла! Купите канистру в магазине.', 'error');
+      this.showToast(
+        reqOil === 'oil_sport_10w60'
+          ? 'Для этого авто нужно гоночное масло 10W-60! Купите в магазине ($85).'
+          : 'Нет моторного масла! Купите канистру в магазине.',
+        'error'
+      );
       return;
     }
     this.inventory[oilKey] -= 1;
@@ -1478,10 +1537,44 @@ export class GameEngine {
     ord.vehicle.oilService.level = 100;
     ord.vehicle.oilService.quality = 100;
     this.progress.oilChangesDone += 1;
+    if (this.highlightedPartId === 'oil_cap' || this.highlightedPartId === 'oil_filter' || this.highlightedPartId === 'oil_pan') {
+      this.clearPartHighlight();
+    }
+    if (this.guidedSubsystem === 'oil') {
+      this.guidedSubsystem = null;
+    }
     this.audio.playOilPour();
     this.gainXp(45);
     this.syncMissions();
-    this.showToast('Свежее моторное масло залито! ТО завершено.', 'success');
+    this.showToast(
+      oilKey === 'oil_sport_10w60'
+        ? 'Гоночное масло 10W-60 залито! ТО завершено.'
+        : 'Свежее моторное масло залито! ТО завершено.',
+      'success'
+    );
+    this.emitSnapshot();
+  }
+
+  public replaceAirFilter(vehicleId: string) {
+    const ord = this.orders.find((o) => o.vehicle.id === vehicleId);
+    if (!ord) return;
+    const os = ord.vehicle.oilService;
+    if (!os.airFilterNeeded || os.airFilterReplaced) {
+      this.showToast('Воздушный фильтр уже в норме!', 'info');
+      return;
+    }
+    if ((this.inventory['filter_air_std'] || 0) <= 0) {
+      this.audio.playError();
+      this.showToast('Нет воздушного фильтра AirGuard! Купите в магазине ($28).', 'error');
+      return;
+    }
+    this.inventory['filter_air_std'] -= 1;
+    os.airFilterReplaced = true;
+    this.progress.partsReplaced += 1;
+    this.audio.playWrench();
+    this.gainXp(20);
+    this.syncMissions();
+    this.showToast('Установлен новый воздушный фильтр AirGuard! +20 XP', 'success');
     this.emitSnapshot();
   }
 
@@ -1493,17 +1586,24 @@ export class GameEngine {
       return;
     }
     if (ord.vehicle.brakeService.padsReplaced[corner]) {
-      this.showToast('Колодки на этом колесе уже заменены', 'info');
+      this.showToast('Тормозной узел на этом колесе уже заменён', 'info');
       return;
     }
+    const reqBrakeItem = ord.vehicle.subsystems.brakes.requiredItemId || 'brake_pads_set';
+    const isDisc = reqBrakeItem === 'brake_disc_set';
     const anyReplaced = Object.values(ord.vehicle.brakeService.padsReplaced).some(Boolean);
-    if (!anyReplaced && (this.inventory['brake_pads_set'] || 0) <= 0) {
+    if (!anyReplaced && (this.inventory[reqBrakeItem] || 0) <= 0) {
       this.audio.playError();
-      this.showToast('Нет комплекта тормозных колодок! Купите в магазине.', 'error');
+      this.showToast(
+        isDisc
+          ? 'Нет вентилируемого тормозного диска! Купите в магазине ($110).'
+          : 'Нет комплекта тормозных колодок! Купите в магазине ($65).',
+        'error'
+      );
       return;
     }
     if (!anyReplaced) {
-      this.inventory['brake_pads_set'] -= 1;
+      this.inventory[reqBrakeItem] -= 1;
     }
     ord.vehicle.brakeService.padsReplaced[corner] = true;
     const count = Object.values(ord.vehicle.brakeService.padsReplaced).filter(Boolean).length;
@@ -1517,7 +1617,12 @@ export class GameEngine {
     this.syncVehicleVisuals(ord.vehicle);
     this.audio.playWrench();
     this.gainXp(30);
-    this.showToast(`Тормозные колодки заменены (${corner.toUpperCase()})`, 'success');
+    this.showToast(
+      isDisc
+        ? `Вентилируемые тормозные диски заменены (${corner.toUpperCase()})`
+        : `Тормозные колодки заменены (${corner.toUpperCase()})`,
+      'success'
+    );
     this.emitSnapshot();
   }
 
@@ -1567,6 +1672,7 @@ export class GameEngine {
       sub.repaired = true;
       sub.diagnosed = true;
       this.clearPartHighlight();
+      if (this.guidedSubsystem === key) this.guidedSubsystem = null;
       this.gainXp(60);
       this.audio.playScanBeep();
       this.showToast(`${sub.label}: проверка пройдена! Узел полностью исправен.`, 'success');
@@ -1578,6 +1684,331 @@ export class GameEngine {
 
   public repairSubsystem(vehicleId: string, key: SubsystemKey) {
     this.advanceSubsystemStep(vehicleId, key);
+  }
+
+  // ===== MANUAL REPAIR WORKBENCH (bolts, drag remove/install, real 3D + inventory sync) =====
+
+  public playClickSound() {
+    this.audio.unlock();
+    this.audio.playClick();
+  }
+
+  public playWrenchSound() {
+    this.audio.unlock();
+    this.audio.playWrench();
+  }
+
+  public playImpactSound() {
+    this.audio.unlock();
+    this.audio.playImpactGun();
+  }
+
+  public playErrorSound() {
+    this.audio.unlock();
+    this.audio.playError();
+  }
+
+  public openManualRepair(target: ManualRepairTarget) {
+    const ord = this.orders.find((o) => o.vehicle.id === target.vehicleId);
+    if (!ord) return;
+    const v = ord.vehicle;
+
+    if (target.kind === 'oil_pan') {
+      if (v.oilService.oldOilDrained) {
+        this.showToast('Старое масло уже слито!', 'info');
+        return;
+      }
+      if (v.liftIndex === null || this.garage.lifts[v.liftIndex].targetHeight < 1.0) {
+        this.audio.playError();
+        this.showToast('Сначала поднимите автомобиль на подъёмнике!', 'warn');
+        return;
+      }
+      if (!this.inventory['tool_oil_drain']) {
+        this.audio.playError();
+        this.showToast('Нужен поддон для слива масла!', 'error');
+        return;
+      }
+    }
+
+    if (target.kind === 'oil_filter') {
+      if (!v.oilService.oldOilDrained) {
+        this.audio.playError();
+        this.showToast('Сначала слейте старое масло!', 'warn');
+        return;
+      }
+      if (v.oilService.filterReplaced) {
+        this.showToast('Масляный фильтр уже заменён!', 'info');
+        return;
+      }
+    }
+
+    if (target.kind === 'wheel' || target.kind === 'tires') {
+      if (!this.inventory['tool_jack_impact']) {
+        this.audio.playError();
+        this.showToast('Нужен гайковёрт для колёс!', 'error');
+        return;
+      }
+    }
+
+    if (target.kind === 'air_filter') {
+      if (!v.oilService.airFilterNeeded || v.oilService.airFilterReplaced) {
+        this.showToast('Воздушный фильтр уже заменён!', 'info');
+        return;
+      }
+    }
+
+    if (['engine', 'battery', 'cooling', 'electronics', 'air_filter'].includes(target.kind) && !v.hoodOpen) {
+      v.hoodOpen = true;
+      this.syncVehicleVisuals(v);
+      this.audio.playHood();
+    }
+
+    if (document.pointerLockElement) {
+      document.exitPointerLock?.();
+    }
+    this.manualRepairTarget = target;
+    this.audio.playClick();
+    this.emitSnapshot();
+  }
+
+  public closeManualRepair() {
+    if (!this.manualRepairTarget) return;
+    this.manualRepairTarget = null;
+    this.emitSnapshot();
+  }
+
+  public syncManualRepairStage(target: ManualRepairTarget, stage: RepairStepStage): boolean {
+    const ord = this.orders.find((o) => o.vehicle.id === target.vehicleId);
+    if (!ord) return false;
+    const v = ord.vehicle;
+    const corner: WheelCorner = target.corner ?? 'fl';
+
+    if (target.kind === 'door') {
+      const ds = v.doorService;
+      if (!ds?.damaged) return false;
+      if (stage === 'unbolted') {
+        ds.stage = 'unbolted';
+        this.audio.playWrench();
+      } else if (stage === 'removed') {
+        ds.stage = 'removed';
+        this.audio.playImpactGun();
+      } else if (stage === 'installed') {
+        if ((this.inventory['door_panel_std'] || 0) <= 0) {
+          this.audio.playError();
+          this.showToast('Нет новой двери на складе! Купите «Новая дверь автомобиля».', 'warn');
+          return false;
+        }
+        this.inventory['door_panel_std'] -= 1;
+        ds.stage = 'installed';
+        this.progress.partsReplaced += 1;
+        this.audio.playWrench();
+      } else if (stage === 'verified') {
+        ds.stage = 'verified';
+        this.clearPartHighlight();
+        if (this.guidedSubsystem === 'door') this.guidedSubsystem = null;
+        this.gainXp(60);
+        this.audio.playScanBeep();
+        this.showToast('Водительская дверь заменена и затянута! +60 XP', 'success');
+        this.syncMissions();
+      }
+      this.syncVehicleVisuals(v);
+      this.emitSnapshot();
+      return true;
+    }
+
+    if (target.kind === 'oil_pan') {
+      if (stage === 'verified') {
+        this.drainOil(v.id);
+        return true;
+      }
+      return true;
+    }
+
+    if (target.kind === 'oil_filter') {
+      if (stage === 'installed') {
+        if ((this.inventory['filter_oil_std'] || 0) <= 0) {
+          this.audio.playError();
+          this.showToast('Нет масляного фильтра! Купите в магазине.', 'warn');
+          return false;
+        }
+        this.inventory['filter_oil_std'] -= 1;
+        this.audio.playWrench();
+        return true;
+      }
+      if (stage === 'verified') {
+        v.oilService.filterReplaced = true;
+        this.progress.partsReplaced += 1;
+        if (this.highlightedPartId === 'oil_filter') {
+          this.clearPartHighlight();
+        }
+        this.audio.playScanBeep();
+        this.gainXp(25);
+        this.showToast('Новый масляный фильтр установлен и затянут! +25 XP', 'success');
+        this.syncVehicleVisuals(v);
+        this.emitSnapshot();
+      }
+      return true;
+    }
+
+    if (target.kind === 'air_filter') {
+      if (stage === 'installed') {
+        if ((this.inventory['filter_air_std'] || 0) <= 0) {
+          this.audio.playError();
+          this.showToast('Нет воздушного фильтра AirGuard! Купите в магазине ($28).', 'warn');
+          return false;
+        }
+        this.inventory['filter_air_std'] -= 1;
+        this.audio.playWrench();
+        return true;
+      }
+      if (stage === 'verified') {
+        v.oilService.airFilterReplaced = true;
+        this.progress.partsReplaced += 1;
+        this.audio.playScanBeep();
+        this.gainXp(20);
+        this.syncMissions();
+        this.showToast('Новый воздушный фильтр AirGuard установлен! +20 XP', 'success');
+        this.syncVehicleVisuals(v);
+        this.emitSnapshot();
+      }
+      return true;
+    }
+
+    if (target.kind === 'wheel') {
+      if (!v.brakeService.wheelLoosened) {
+        v.brakeService.wheelLoosened = { fl: false, fr: false, rl: false, rr: false };
+      }
+      if (stage === 'unbolted') {
+        v.brakeService.wheelLoosened[corner] = true;
+        this.audio.playImpactGun();
+      } else if (stage === 'removed') {
+        v.brakeService.wheelRemoved[corner] = true;
+        this.audio.playImpactGun();
+        this.highlightPart(v.id, `brake_${corner}`);
+        this.showToast(`Колесо (${corner.toUpperCase()}) снято! Открыт доступ к суппорту.`, 'success');
+      } else if (stage === 'installed') {
+        v.brakeService.wheelRemoved[corner] = false;
+        this.audio.playWrench();
+      } else if (stage === 'verified') {
+        v.brakeService.wheelRemoved[corner] = false;
+        v.brakeService.wheelLoosened[corner] = false;
+        this.clearPartHighlight();
+        this.audio.playImpactGun();
+        this.showToast(`Колесо (${corner.toUpperCase()}) установлено и затянуто!`, 'success');
+      }
+      this.syncVehicleVisuals(v);
+      this.emitSnapshot();
+      return true;
+    }
+
+    if (target.kind === 'brake') {
+      if (!v.brakeService.padsRemoved) {
+        v.brakeService.padsRemoved = { fl: false, fr: false, rl: false, rr: false };
+      }
+      if (!v.brakeService.caliperAssembled) {
+        v.brakeService.caliperAssembled = { fl: false, fr: false, rl: false, rr: false };
+      }
+      if (stage === 'unbolted') {
+        this.audio.playWrench();
+      } else if (stage === 'removed') {
+        v.brakeService.padsRemoved[corner] = true;
+        this.audio.playWrench();
+      } else if (stage === 'installed') {
+        const reqBrakeItem = v.subsystems.brakes.requiredItemId || 'brake_pads_set';
+        const isDisc = reqBrakeItem === 'brake_disc_set';
+        const anyReplaced = Object.values(v.brakeService.padsReplaced).some(Boolean);
+        if (!anyReplaced && (this.inventory[reqBrakeItem] || 0) <= 0) {
+          this.audio.playError();
+          this.showToast(
+            isDisc
+              ? 'Нет вентилируемого тормозного диска! Купите в магазине ($110).'
+              : 'Нет комплекта тормозных колодок! Купите в магазине ($65).',
+            'warn'
+          );
+          return false;
+        }
+        if (!anyReplaced) {
+          this.inventory[reqBrakeItem] -= 1;
+        }
+        v.brakeService.padsReplaced[corner] = true;
+        const count = Object.values(v.brakeService.padsReplaced).filter(Boolean).length;
+        v.subsystems.brakes.condition = Math.min(100, 40 + count * 15);
+        if (count >= 2) {
+          v.subsystems.brakes.condition = 100;
+          v.subsystems.brakes.repaired = true;
+          this.progress.brakesDone += 1;
+        }
+        this.progress.partsReplaced += 1;
+        this.audio.playWrench();
+      } else if (stage === 'verified') {
+        v.brakeService.caliperAssembled[corner] = true;
+        if (this.highlightedPartId === `brake_${corner}`) {
+          this.clearPartHighlight();
+        }
+        if (v.subsystems.brakes.repaired && this.guidedSubsystem === 'brakes') {
+          this.guidedSubsystem = null;
+        }
+        this.gainXp(35);
+        this.audio.playScanBeep();
+        this.showToast(`Тормозной суппорт (${corner.toUpperCase()}) собран и затянут! +35 XP`, 'success');
+        this.syncMissions();
+      }
+      this.syncVehicleVisuals(v);
+      this.emitSnapshot();
+      return true;
+    }
+
+    // Standard subsystems: cooling, battery, engine, suspension, transmission, electronics, body, tires
+    const subKey = target.kind as SubsystemKey;
+    const sub = v.subsystems[subKey];
+    if (!sub) return false;
+
+    if (stage === 'unbolted') {
+      sub.stepStage = 'unbolted';
+      if (subKey === 'tires') {
+        if (!v.brakeService.wheelLoosened) {
+          v.brakeService.wheelLoosened = { fl: false, fr: false, rl: false, rr: false };
+        }
+        v.brakeService.wheelLoosened[corner] = true;
+      }
+      this.audio.playWrench();
+    } else if (stage === 'removed') {
+      sub.stepStage = 'removed';
+      if (subKey === 'tires') v.brakeService.wheelRemoved[corner] = true;
+      this.audio.playImpactGun();
+    } else if (stage === 'installed') {
+      if ((this.inventory[sub.requiredItemId] || 0) <= 0) {
+        const shopItem = SHOP_ITEMS.find((s) => s.id === sub.requiredItemId);
+        this.audio.playError();
+        this.showToast(`Нет запчасти: ${shopItem?.name || sub.requiredItemId}. Купите её кнопкой ниже!`, 'warn');
+        return false;
+      }
+      this.inventory[sub.requiredItemId] -= 1;
+      sub.stepStage = 'installed';
+      sub.condition = 100;
+      if (subKey === 'tires') v.brakeService.wheelRemoved[corner] = false;
+      this.progress.partsReplaced += 1;
+      this.audio.playWrench();
+      if (this.tutorialStep === 3) this.advanceTutorial(4);
+    } else if (stage === 'verified') {
+      sub.stepStage = 'verified';
+      sub.repaired = true;
+      sub.diagnosed = true;
+      sub.condition = 100;
+      if (subKey === 'tires' && v.brakeService.wheelLoosened) {
+        v.brakeService.wheelLoosened[corner] = false;
+        v.brakeService.wheelRemoved[corner] = false;
+      }
+      this.clearPartHighlight();
+      if (this.guidedSubsystem === subKey) this.guidedSubsystem = null;
+      this.gainXp(60);
+      this.audio.playScanBeep();
+      this.showToast(`${sub.label}: болты затянуты, узел проверен! +60 XP`, 'success');
+      this.syncMissions();
+    }
+    this.syncVehicleVisuals(v);
+    this.emitSnapshot();
+    return true;
   }
 
   public advanceTutorial(nextStep: number) {
@@ -1771,10 +2202,23 @@ export class GameEngine {
   public getOrderCompletionInfo(ord: CustomerOrder): { ready: boolean; missing: string[] } {
     const missing: string[] = [];
     const v = ord.vehicle;
-    if (ord.orderType === 'oil_change' || ord.orderType === 'full_service') {
+    const needsOil =
+      ord.orderType === 'oil_change' ||
+      ord.orderType === 'full_service' ||
+      Boolean(v.oilService.requiredOilItemId);
+    if (needsOil) {
       if (!v.oilService.oldOilDrained) missing.push('Слить старое масло');
       if (!v.oilService.filterReplaced) missing.push('Заменить масляный фильтр');
-      if (!v.oilService.newOilFilled) missing.push('Залить новое масло');
+      if (!v.oilService.newOilFilled) {
+        missing.push(
+          v.oilService.requiredOilItemId === 'oil_sport_10w60'
+            ? 'Залить гоночное масло 10W-60'
+            : 'Залить новое масло'
+        );
+      }
+    }
+    if (v.oilService.airFilterNeeded && !v.oilService.airFilterReplaced) {
+      missing.push('Заменить воздушный фильтр');
     }
     (Object.keys(v.subsystems) as SubsystemKey[]).forEach((k) => {
       const s = v.subsystems[k];
@@ -1853,6 +2297,7 @@ export class GameEngine {
       this.exitInspectMode();
     }
 
+    this.empNoFundsWarned.delete(ord.id);
     this.orders.splice(idx, 1);
     this.gainXp(110);
     this.audio.playCash();
@@ -2152,6 +2597,7 @@ export class GameEngine {
         ord.status = ord.vehicle.liftIndex !== null ? 'in_bay' : 'waiting';
         ord.assignedEmployeeId = null;
         ord.assignedProgress = 0;
+        this.empNoFundsWarned.delete(ord.id);
       }
       emp.activeOrderId = null;
     }
@@ -2160,6 +2606,175 @@ export class GameEngine {
     this.audio.playClick();
     this.showToast(`${emp.name} освобождён от работы.`, 'info');
     this.emitSnapshot();
+  }
+
+  // Hidden per-employee supplier discount (~20% ± a few %), intentionally never exposed in hiring UI
+  private getEmployeeSecretDiscount(empId: string): number {
+    const baseMap: Record<string, number> = {
+      emp_1: 0.21,
+      emp_2: 0.18,
+      emp_3: 0.23,
+      emp_4: 0.19,
+      emp_5: 0.22,
+    };
+    const base = baseMap[empId] ?? 0.20;
+    const jitter = (Math.random() - 0.5) * 0.05;
+    return Math.min(0.25, Math.max(0.15, base + jitter));
+  }
+
+  private tryProcureEmployeeParts(emp: EmployeeDef, ord: CustomerOrder): boolean {
+    if (ord.employeePartsPurchased) return true;
+    const v = ord.vehicle;
+
+    // Collect every part still needed to finish this order
+    const neededIds: string[] = [];
+    const needsOil =
+      ord.orderType === 'oil_change' ||
+      ord.orderType === 'full_service' ||
+      Boolean(v.oilService.requiredOilItemId);
+    if (needsOil) {
+      if (!v.oilService.filterReplaced) neededIds.push('filter_oil_std');
+      if (!v.oilService.newOilFilled) {
+        if (v.oilService.requiredOilItemId === 'oil_sport_10w60') {
+          neededIds.push('oil_sport_10w60');
+        } else if ((this.inventory['oil_synthetic_5w30'] || 0) > 0) {
+          neededIds.push('oil_synthetic_5w30');
+        } else if ((this.inventory['oil_sport_10w60'] || 0) > 0) {
+          neededIds.push('oil_sport_10w60');
+        } else {
+          neededIds.push('oil_synthetic_5w30');
+        }
+      }
+    }
+    if (v.oilService.airFilterNeeded && !v.oilService.airFilterReplaced) {
+      neededIds.push('filter_air_std');
+    }
+
+    const anyPadsDone = Object.values(v.brakeService.padsReplaced).some(Boolean);
+    (Object.keys(v.subsystems) as SubsystemKey[]).forEach((k) => {
+      const s = v.subsystems[k];
+      if (!s.targetFault || s.repaired || s.condition >= 70) return;
+      if (s.stepStage === 'installed' || s.stepStage === 'verified') return;
+      if (k === 'brakes' && anyPadsDone) return;
+      neededIds.push(s.requiredItemId);
+    });
+
+    if (v.doorService?.damaged && v.doorService.stage !== 'installed' && v.doorService.stage !== 'verified') {
+      neededIds.push('door_panel_std');
+    }
+    if (v.targetPaint && !v.targetPaint.painted) {
+      neededIds.push('paint_spray_kit');
+    }
+
+    if (neededIds.length === 0) {
+      ord.employeePartsPurchased = true;
+      return true;
+    }
+
+    // Track stock consumption without mutating inventory until balance check succeeds
+    const tempInv = { ...this.inventory };
+    const fromStock: string[] = [];
+    const toBuy: { id: string; name: string; price: number }[] = [];
+
+    for (const itemId of neededIds) {
+      if ((tempInv[itemId] || 0) > 0) {
+        tempInv[itemId] -= 1;
+        fromStock.push(itemId);
+      } else {
+        const shopItem = SHOP_ITEMS.find((s) => s.id === itemId);
+        if (shopItem) {
+          toBuy.push({ id: shopItem.id, name: shopItem.name, price: shopItem.price });
+        }
+      }
+    }
+
+    if (toBuy.length > 0) {
+      const rawTotal = toBuy.reduce((sum, it) => sum + it.price, 0);
+      const discount = this.getEmployeeSecretDiscount(emp.id);
+      const discountedTotal = Math.max(1, Math.round(rawTotal * (1 - discount)));
+
+      if (this.progress.money < discountedTotal) {
+        if (!this.empNoFundsWarned.has(ord.id)) {
+          this.empNoFundsWarned.add(ord.id);
+          this.showToast(
+            `${emp.name}: не хватает средств на запчасти ($${discountedTotal}) для ${v.brand} ${v.model}.`,
+            'warn'
+          );
+          this.emitSnapshot();
+        }
+        return false;
+      }
+
+      this.inventory = tempInv;
+      const summary =
+        toBuy.length === 1
+          ? toBuy[0].name
+          : `${toBuy[0].name} и ещё ${toBuy.length - 1}`;
+      this.addFinance(
+        'expense',
+        'Запчасти (персонал)',
+        `${emp.name}: ${summary} (${v.brand} ${v.model})`,
+        discountedTotal
+      );
+      this.empNoFundsWarned.delete(ord.id);
+      ord.employeePartsPurchased = true;
+      this.audio.playCash();
+      this.showToast(
+        `${emp.name} закупил запчасти для ${v.brand} ${v.model} (−$${discountedTotal})`,
+        'info'
+      );
+      this.emitSnapshot();
+      return true;
+    }
+
+    // All needed parts were already on warehouse shelves
+    this.inventory = tempInv;
+    this.empNoFundsWarned.delete(ord.id);
+    ord.employeePartsPurchased = true;
+    if (fromStock.length > 0) {
+      this.showToast(`${emp.name} взял запчасти со склада для ${v.brand} ${v.model}`, 'info');
+    }
+    this.emitSnapshot();
+    return true;
+  }
+
+  private getOrderRepairDurationSeconds(ord: CustomerOrder): number {
+    const v = ord.vehicle;
+    let totalSec = 18; // Lift handling, inspection, final check
+
+    const needsOil =
+      ord.orderType === 'oil_change' ||
+      ord.orderType === 'full_service' ||
+      Boolean(v.oilService.requiredOilItemId);
+    if (needsOil) {
+      totalSec += v.oilService.requiredOilItemId === 'oil_sport_10w60' ? 18 : 14;
+    }
+    if (v.oilService.airFilterNeeded && !v.oilService.airFilterReplaced) {
+      totalSec += 7;
+    }
+
+    (Object.keys(v.subsystems) as SubsystemKey[]).forEach((k) => {
+      const s = v.subsystems[k];
+      if (!s.targetFault || s.repaired) return;
+      const severity = Math.max(0.25, (100 - s.condition) / 100);
+      const baseWeight =
+        k === 'engine' || k === 'transmission' || k === 'body'
+          ? 16
+          : k === 'suspension' || k === 'brakes' || k === 'cooling' || k === 'tires'
+          ? 11
+          : 8;
+      totalSec += baseWeight * (0.72 + severity * 0.72);
+      if (s.isHidden && !s.diagnosed) totalSec += 5;
+    });
+
+    if (v.doorService?.damaged && v.doorService.stage !== 'verified') {
+      totalSec += 18;
+    }
+    if (v.targetPaint && !v.targetPaint.painted) {
+      totalSec += 20;
+    }
+
+    return Math.min(130, Math.max(30, totalSec));
   }
 
   public assignOrderToEmployee(orderId: string, empId: string) {
@@ -2478,7 +3093,9 @@ export class GameEngine {
       e.preventDefault();
       this.onOpenPanel('inventory');
     } else if (e.code === 'Escape') {
-      if (this.testDriving) {
+      if (this.manualRepairTarget) {
+        this.closeManualRepair();
+      } else if (this.testDriving) {
         this.toggleTestDrive();
       } else if (this.inspectingVehicleId) {
         this.exitInspectMode();
@@ -2590,7 +3207,11 @@ export class GameEngine {
     }
     if (partId === 'oil_cap') {
       if (v.oilService.newOilFilled) return { hint: 'Свежее масло уже залито', subtitle: 'Обслуживание масла' };
-      return { hint: v.oilService.filterReplaced ? 'Нажмите — залить свежее масло (3/3)' : 'Сначала замените масляный фильтр', subtitle: 'Обслуживание масла' };
+      const oilLabel =
+        v.oilService.requiredOilItemId === 'oil_sport_10w60'
+          ? 'гоночное масло 10W-60'
+          : 'свежее масло';
+      return { hint: v.oilService.filterReplaced ? `Нажмите — залить ${oilLabel} (3/3)` : 'Сначала замените масляный фильтр', subtitle: 'Обслуживание масла' };
     }
     if (partId.startsWith('wheel_')) {
       const c = partId.split('_')[1] as WheelCorner;
@@ -2627,8 +3248,19 @@ export class GameEngine {
       if (!removed) return { hint: 'Сначала снимите колесо', subtitle: `Тормоза ${c.toUpperCase()}` };
       if (!padsRemoved && !padsNew) return { hint: 'Нажмите — снять старые колодки (3/6)', subtitle: `Тормоза ${c.toUpperCase()}` };
       if (!padsNew) {
-        const hasPads = (this.inventory['brake_pads_set'] || 0) > 0 || Object.values(v.brakeService.padsReplaced).some(Boolean);
-        return { hint: hasPads ? 'Нажмите — поставить новые колодки (4/6)' : 'Купите колодки на складе ($65)', subtitle: `Тормоза ${c.toUpperCase()}` };
+        const reqBrakeItem = v.subsystems.brakes.requiredItemId || 'brake_pads_set';
+        const isDisc = reqBrakeItem === 'brake_disc_set';
+        const hasPart = (this.inventory[reqBrakeItem] || 0) > 0 || Object.values(v.brakeService.padsReplaced).some(Boolean);
+        return {
+          hint: hasPart
+            ? isDisc
+              ? 'Нажмите — поставить новые диски (4/6)'
+              : 'Нажмите — поставить новые колодки (4/6)'
+            : isDisc
+            ? 'Купите тормозные диски ($110)'
+            : 'Купите колодки на складе ($65)',
+          subtitle: `Тормоза ${c.toUpperCase()}`,
+        };
       }
       if (!assembled) return { hint: 'Нажмите — собрать суппорт (5/6)', subtitle: `Тормоза ${c.toUpperCase()}` };
       return { hint: 'Суппорт собран · нажмите на голубое кольцо колеса', subtitle: `Тормоза ${c.toUpperCase()}` };
@@ -2785,82 +3417,33 @@ export class GameEngine {
         this.toggleDoors(vehicleId);
       } else if (partId === 'door_left') {
         if (ord.vehicle.doorService?.damaged && ord.vehicle.doorService.stage !== 'verified') {
-          this.advanceDoorServiceStep(vehicleId);
+          this.openManualRepair({ vehicleId, kind: 'door' });
         } else {
           this.toggleDoors(vehicleId);
         }
       } else if (partId === 'trunk') {
         this.toggleTrunk(vehicleId);
       } else if (partId === 'oil_pan') {
-        this.drainOil(vehicleId);
+        this.openManualRepair({ vehicleId, kind: 'oil_pan' });
       } else if (partId === 'oil_filter') {
-        this.replaceOilFilter(vehicleId);
+        this.openManualRepair({ vehicleId, kind: 'oil_filter' });
       } else if (partId === 'oil_cap') {
         this.fillNewOil(vehicleId);
       } else if (partId.startsWith('wheel_')) {
         const c = partId.split('_')[1] as WheelCorner;
-        const removed = ord.vehicle.brakeService.wheelRemoved[c];
-        const loosened = ord.vehicle.brakeService.wheelLoosened?.[c] ?? false;
         const tiresSub = ord.vehicle.subsystems.tires;
         const tiresStage = tiresSub?.stepStage || 'idle';
         const tiresVisible = tiresSub && !(tiresSub.isHidden && !tiresSub.diagnosed);
         const tiresBad = tiresVisible && (tiresSub.condition < 65 || (tiresStage !== 'idle' && !tiresSub.repaired));
-
-        if (!removed) {
-          if (tiresBad && tiresStage === 'installed') {
-            this.advanceSubsystemStep(vehicleId, 'tires');
-          } else if (!loosened) {
-            this.loosenWheel(vehicleId, c);
-            if (tiresBad && tiresStage === 'idle') {
-              tiresSub.stepStage = 'unbolted';
-              this.emitSnapshot();
-            }
-          } else {
-            this.toggleWheel(vehicleId, c);
-            if (tiresBad && (tiresStage === 'idle' || tiresStage === 'unbolted')) {
-              tiresSub.stepStage = 'removed';
-              this.showToast('Колесо снято! Нажмите на зелёное кольцо ступицы, чтобы поставить новые шины.', 'info');
-              this.emitSnapshot();
-            }
-          }
-        } else {
-          if (tiresBad && (tiresStage === 'idle' || tiresStage === 'unbolted' || tiresStage === 'removed')) {
-            if (!this.inventory['tool_jack_impact']) {
-              this.audio.playError();
-              this.showToast('Нужен гайковёрт для колёс!', 'error');
-              return;
-            }
-            if ((this.inventory[tiresSub.requiredItemId] || 0) <= 0) {
-              this.audio.playError();
-              this.showToast('Нет комплекта шин! Купите «Комплект всесезонных шин» в панели справа.', 'warn');
-              return;
-            }
-            this.inventory[tiresSub.requiredItemId] -= 1;
-            tiresSub.stepStage = 'installed';
-            tiresSub.condition = 100;
-            this.progress.partsReplaced += 1;
-            this.toggleWheel(vehicleId, c);
-            this.showToast('Новые шины установлены! Нажмите на колесо ещё раз для проверки.', 'success');
-            if (this.tutorialStep === 3) this.advanceTutorial(4);
-            this.emitSnapshot();
-          } else {
-            this.toggleWheel(vehicleId, c);
-          }
-        }
+        this.openManualRepair({ vehicleId, kind: tiresBad ? 'tires' : 'wheel', corner: c });
       } else if (partId.startsWith('brake_')) {
         const c = partId.split('_')[1] as WheelCorner;
         if (!ord.vehicle.brakeService.wheelRemoved[c]) {
-          const loosened = ord.vehicle.brakeService.wheelLoosened?.[c] ?? false;
-          if (!loosened) this.loosenWheel(vehicleId, c);
-          else this.toggleWheel(vehicleId, c);
-        } else if (!(ord.vehicle.brakeService.padsRemoved?.[c]) && !ord.vehicle.brakeService.padsReplaced[c]) {
-          this.removeOldBrakePads(vehicleId, c);
-        } else if (!ord.vehicle.brakeService.padsReplaced[c]) {
-          this.replaceBrakePads(vehicleId, c);
-        } else if (!(ord.vehicle.brakeService.caliperAssembled?.[c])) {
-          this.assembleBrakeCaliper(vehicleId, c);
+          this.openManualRepair({ vehicleId, kind: 'wheel', corner: c });
+        } else if (!(ord.vehicle.brakeService.padsReplaced[c] && ord.vehicle.brakeService.caliperAssembled?.[c])) {
+          this.openManualRepair({ vehicleId, kind: 'brake', corner: c });
         } else {
-          this.showToast('Суппорт уже собран! Чтобы поставить колесо, нажмите на голубое кольцо ступицы.', 'info');
+          this.showToast('Суппорт уже собран! Нажмите на кольцо ступицы, чтобы поставить колесо.', 'info');
         }
       } else {
         const subKey = (partId.startsWith('suspension_') ? 'suspension' : partId) as SubsystemKey;
@@ -2876,7 +3459,11 @@ export class GameEngine {
         }
         const stage = sub.stepStage || 'idle';
         if (sub.condition < 65 || (stage !== 'idle' && !sub.repaired)) {
-          this.advanceSubsystemStep(vehicleId, subKey);
+          this.openManualRepair(
+            subKey === 'brakes'
+              ? { vehicleId, kind: 'brake', corner: 'fl' }
+              : { vehicleId, kind: subKey }
+          );
         } else if (partId === 'body') {
           if (ord.vehicle.targetPaint && !ord.vehicle.targetPaint.painted) {
             this.paintVehicle(vehicleId, ord.vehicle.targetPaint.hex);
@@ -2949,6 +3536,7 @@ export class GameEngine {
     this.updateDayNightLighting(hour);
 
     // Smooth hood, doors, trunk, wheel slide-out, engine bay clipping guard, & highlight pulse
+    if (this.arrowBeacon) this.arrowBeacon.visible = false;
     this.vehicleHandles.forEach((h, vid) => {
       h.currentHoodAngle = THREE.MathUtils.damp(h.currentHoodAngle, h.targetHoodAngle, 7, dt);
       h.hoodPivot.rotation.x = h.currentHoodAngle;
@@ -3023,13 +3611,27 @@ export class GameEngine {
 
       // Floating 3D Arrow Beacon above active highlighted part (or its empty mounting socket when removed!)
       if (this.highlightedPartId && this.inspectingVehicleId === vid && this.arrowBeacon) {
-        const slotObj = h.slotIndicators.get(this.highlightedPartId);
-        const targetObj = slotObj?.visible ? slotObj : h.partTargets.get(this.highlightedPartId);
-        if (targetObj) {
-          targetObj.getWorldPosition(_vec3);
-          this.arrowBeacon.position.set(_vec3.x, _vec3.y + 0.52 + Math.sin(this.elapsed * 5.2) * 0.1, _vec3.z);
-          this.arrowBeacon.rotation.y = this.elapsed * 2.1;
-          this.arrowBeacon.visible = true;
+        if (ordRef && this.isHighlightedPartCompleted(ordRef.vehicle, this.highlightedPartId)) {
+          const donePart = this.highlightedPartId;
+          this.clearPartHighlight();
+          if (
+            (donePart === 'oil_cap' && this.guidedSubsystem === 'oil') ||
+            (donePart === 'door_left' && this.guidedSubsystem === 'door') ||
+            (donePart === 'body' && this.guidedSubsystem === 'paint') ||
+            (this.guidedSubsystem && this.guidedSubsystem === donePart)
+          ) {
+            this.guidedSubsystem = null;
+          }
+          this.emitSnapshot();
+        } else {
+          const slotObj = h.slotIndicators.get(this.highlightedPartId);
+          const targetObj = slotObj?.visible ? slotObj : h.partTargets.get(this.highlightedPartId);
+          if (targetObj) {
+            targetObj.getWorldPosition(_vec3);
+            this.arrowBeacon.position.set(_vec3.x, _vec3.y + 0.52 + Math.sin(this.elapsed * 5.2) * 0.1, _vec3.z);
+            this.arrowBeacon.rotation.y = this.elapsed * 2.1;
+            this.arrowBeacon.visible = true;
+          }
         }
       }
 
@@ -3094,8 +3696,8 @@ export class GameEngine {
       const lift = this.garage.lifts[li];
       if (!lift || !lift.group.visible) continue;
       const arch = VEHICLE_ARCHETYPES.find((a) => a.id === o.vehicle.archetypeId) || VEHICLE_ARCHETYPES[0];
-      const halfX = arch.width * 0.5 + 0.42;
-      const halfZ = arch.length * 0.5 + 0.42;
+      const halfX = arch.width * 0.5 + 0.24;
+      const halfZ = arch.length * 0.5 + 0.24;
       carObstacles.push({
         x: lift.x,
         z: lift.z,
@@ -3112,8 +3714,8 @@ export class GameEngine {
     for (let li = 0; li < liftCountNow && li < liftXs.length; li++) {
       const lx = liftXs[li];
       liftPosts.push(
-        { x: lx - 1.78, z: -1.2, halfX: 0.54, halfZ: 0.48 },
-        { x: lx + 1.68, z: -1.2, halfX: 0.44, halfZ: 0.46 }
+        { x: lx - 1.74, z: -1.2, halfX: 0.42, halfZ: 0.36 },
+        { x: lx + 1.68, z: -1.2, halfX: 0.36, halfZ: 0.36 }
       );
     }
 
@@ -3127,12 +3729,26 @@ export class GameEngine {
 
       if (this.started && ord) {
         const faultPenalty = this.garageFaults.length > 0 ? 0.72 : 1.0;
-        ord.assignedProgress = Math.min(100, ord.assignedProgress + dt * 4.4 * emp.speed * faultPenalty);
+        const baseDurationSec = this.getOrderRepairDurationSeconds(ord);
+        const progressPerSec = 100 / Math.max(24, baseDurationSec / Math.max(0.4, emp.speed * faultPenalty));
+        const nextProgress = Math.min(100, ord.assignedProgress + dt * progressPerSec);
+        if (nextProgress >= 20 && !ord.employeePartsPurchased) {
+          if (this.tryProcureEmployeeParts(emp, ord)) {
+            ord.assignedProgress = nextProgress;
+          } else {
+            ord.assignedProgress = 20;
+          }
+        } else {
+          ord.assignedProgress = nextProgress;
+        }
         if (ord.assignedProgress >= 100) {
           // Auto mark all faults repaired & complete!
           ord.vehicle.oilService.oldOilDrained = true;
           ord.vehicle.oilService.filterReplaced = true;
           ord.vehicle.oilService.newOilFilled = true;
+          if (ord.vehicle.oilService.airFilterNeeded) {
+            ord.vehicle.oilService.airFilterReplaced = true;
+          }
           (Object.keys(ord.vehicle.subsystems) as SubsystemKey[]).forEach((k) => {
             if (ord.vehicle.subsystems[k].targetFault) {
               ord.vehicle.subsystems[k].condition = emp.quality;
@@ -3194,12 +3810,14 @@ export class GameEngine {
     const eastBound =
       (liftCountNow >= 5 ? 32.8 : liftCountNow >= 4 ? 26.6 : liftCountNow >= 3 ? 20.4 : liftCountNow >= 2 ? 14.2 : 8.0) -
       0.9;
-    const MIN_EMP_DIST = 1.24;
-    const sepFactor = Math.min(0.28, dt * 4.2);
+    const MIN_EMP_DIST = 1.22;
+    const sepFactor = Math.min(0.14, dt * 2.2);
     for (let i = 0; i < activeActors.length; i++) {
       for (let j = i + 1; j < activeActors.length; j++) {
-        const a = activeActors[i].group.position;
-        const b = activeActors[j].group.position;
+        const actA = activeActors[i];
+        const actB = activeActors[j];
+        const a = actA.group.position;
+        const b = actB.group.position;
         let dx = b.x - a.x;
         let dz = b.z - a.z;
         let d = Math.hypot(dx, dz);
@@ -3212,13 +3830,27 @@ export class GameEngine {
           const nx = dx / d;
           const nz = dz / d;
           const push = (MIN_EMP_DIST - d) * sepFactor;
-          const sideStep = push * 0.18;
-          const tx = -nz;
-          const tz = nx;
-          a.x -= nx * push + tx * sideStep;
-          a.z -= nz * push + tz * sideStep;
-          b.x += nx * push + tx * sideStep;
-          b.z += nz * push + tz * sideStep;
+          const aFixed = !actA.isWalkingNow() || actA.isLyingNow();
+          const bFixed = !actB.isWalkingNow() || actB.isLyingNow();
+          // Prefer moving only the walking mechanic around a stationary or lying colleague
+          if (!aFixed && bFixed) {
+            a.x -= nx * push * 2.0;
+            a.z -= nz * push * 2.0;
+          } else if (aFixed && !bFixed) {
+            b.x += nx * push * 2.0;
+            b.z += nz * push * 2.0;
+          } else if (!aFixed && !bFixed) {
+            a.x -= nx * push;
+            a.z -= nz * push;
+            b.x += nx * push;
+            b.z += nz * push;
+          } else if (d < 0.72 && !actA.isLyingNow() && !actB.isLyingNow()) {
+            // Very gentle separation only if two stationary standing mechanics actually overlap
+            a.x -= nx * push * 0.35;
+            a.z -= nz * push * 0.35;
+            b.x += nx * push * 0.35;
+            b.z += nz * push * 0.35;
+          }
         }
       }
 
@@ -3226,7 +3858,7 @@ export class GameEngine {
       const p = activeActors[i].group.position;
       for (let k = 0; k < carObstacles.length; k++) {
         const obs = carObstacles[k];
-        if (obs.liftHeight >= 1.35) continue;
+        if (obs.liftHeight >= 1.32) continue;
         const relX = p.x - obs.x;
         const relZ = p.z - obs.z;
         const penX = obs.halfX - Math.abs(relX);
@@ -3313,12 +3945,12 @@ export class GameEngine {
           handle.wheelMeshes[c].rotation.x += wheelSpin;
         });
 
-        // Smooth FIRST-PERSON driver cockpit camera with damped head-turn, cornering lean, pitch squat & speed FOV
+        // Steady FIRST-PERSON driver cockpit camera with smooth damped cornering yaw (zero bob/roll/pitch sway)
         this.testCamYaw = THREE.MathUtils.damp(this.testCamYaw, this.testYaw, 8.5, dt);
         this.testCamLookOffset = THREE.MathUtils.damp(this.testCamLookOffset, this.testSteerInput * 0.11, 3.6, dt);
+        this.testCamRoll = 0;
+        this.testCamPitch = 0;
         const speedNorm = Math.min(1, Math.abs(this.testSpeed) / 14);
-        this.testCamRoll = THREE.MathUtils.damp(this.testCamRoll, -this.testSteerInput * speedNorm * 0.018, 4.2, dt);
-        this.testCamPitch = THREE.MathUtils.damp(this.testCamPitch, accel * 0.012, 4.2, dt);
 
         const targetFov = 64 + speedNorm * 6;
         if (Math.abs(this.camera.fov - targetFov) > 0.05) {
@@ -3329,25 +3961,19 @@ export class GameEngine {
         const sinY = Math.sin(this.testYaw);
         const cosY = Math.cos(this.testYaw);
         const eyeL = handle.cockpitEyeLocal;
-        const vib = Math.abs(this.testSpeed) > 0.5 ? Math.sin(this.elapsed * 16) * 0.004 * speedNorm : 0;
         const eyeX = bp.x + eyeL.x * cosY + eyeL.z * sinY;
-        const eyeY = 0.04 + eyeL.y + vib;
+        const eyeY = 0.04 + eyeL.y;
         const eyeZ = bp.z - eyeL.x * sinY + eyeL.z * cosY;
 
         const lookYaw = this.testCamYaw + this.testCamLookOffset;
         const forwardX = Math.sin(lookYaw);
         const forwardZ = Math.cos(lookYaw);
-        // Right vector perpendicular to camera forward for smooth subtle body roll while cornering
-        const rightX = -forwardZ;
-        const rightZ = forwardX;
-        const sinR = Math.sin(this.testCamRoll);
-        const cosR = Math.cos(this.testCamRoll);
-        this.camera.up.set(rightX * sinR, cosR, rightZ * sinR).normalize();
+        this.camera.up.set(0, 1, 0);
 
         this.camera.position.set(eyeX, eyeY, eyeZ);
         this.camera.lookAt(
           eyeX + forwardX * 14,
-          eyeY - 0.10 + this.testCamPitch * 6,
+          eyeY - 0.10,
           eyeZ + forwardZ * 14
         );
       }
@@ -4067,6 +4693,7 @@ export class GameEngine {
             queuedCount: 0,
           },
       garageFaults: this.garageFaults.map((f) => ({ ...f, worldPos: { ...f.worldPos } })),
+      manualRepairTarget: this.manualRepairTarget ? { ...this.manualRepairTarget } : null,
     };
   }
 

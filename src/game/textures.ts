@@ -260,12 +260,12 @@ export function createGarageWallThemeTexture(
     ctx.fillStyle = '#7c4333';
     ctx.fillRect(0, 0, 512, 315);
     const brickH = 22;
-    const brickW = 54;
+    const brickW = 64;
     for (let row = 0; row < 15; row++) {
       const y = row * brickH;
       const offset = (row % 2) * (brickW / 2);
       for (let x = -brickW; x < 512 + brickW; x += brickW) {
-        const shade = Math.floor(Math.random() * 28 - 14);
+        const shade = Math.floor(Math.random() * 24 - 12);
         ctx.fillStyle = `rgb(${132 + shade}, ${66 + Math.floor(shade * 0.55)}, ${50 + Math.floor(shade * 0.45)})`;
         ctx.fillRect(x + offset + 2, y + 2, brickW - 4, brickH - 4);
       }
@@ -299,7 +299,7 @@ export function createGarageWallThemeTexture(
       ctx.fillStyle = 'rgba(0,0,0,0.06)';
       ctx.fillRect(x, 0, 2, 294);
     }
-    for (let y = 32; y < 290; y += 44) {
+    for (let y = 32; y < 290; y += 64) {
       ctx.fillStyle = 'rgba(0,0,0,0.04)';
       ctx.fillRect(0, y, 512, 2);
     }
@@ -311,51 +311,45 @@ export function createGarageWallThemeTexture(
     ctx.fillRect(0, 300, 512, 212);
     ctx.fillStyle = '#10b981';
     ctx.fillRect(0, 290, 512, 12);
-    for (let x = 0; x < 512; x += 85) {
-      ctx.fillStyle = 'rgba(15,23,42,0.09)';
-      ctx.fillRect(x, 0, 3, 290);
-      ctx.fillStyle = 'rgba(255,255,255,0.22)';
-      ctx.fillRect(x + 3, 0, 2, 290);
+    for (let x = 0; x < 512; x += 64) {
+      ctx.fillStyle = 'rgba(15,23,42,0.08)';
+      ctx.fillRect(x, 0, 2, 290);
+      ctx.fillStyle = 'rgba(255,255,255,0.20)';
+      ctx.fillRect(x + 2, 0, 2, 290);
     }
     for (let x = 0; x < 512; x += 64) {
-      ctx.fillStyle = 'rgba(255,255,255,0.06)';
+      ctx.fillStyle = 'rgba(255,255,255,0.05)';
       ctx.fillRect(x, 304, 2, 208);
     }
   } else if (style === 'tuning') {
-    // Sleek dark motorsport tuning studio with crimson racing stripes
+    // Sleek dark motorsport tuning studio with seamless vertical cladding & clean racing stripe
     ctx.fillStyle = '#1f2530';
     ctx.fillRect(0, 0, 512, 512);
-    // Ribbed dark metallic wall cladding
-    for (let x = 0; x < 512; x += 24) {
-      ctx.fillStyle = 'rgba(255,255,255,0.045)';
-      ctx.fillRect(x, 0, 6, 512);
-      ctx.fillStyle = 'rgba(0,0,0,0.28)';
-      ctx.fillRect(x + 18, 0, 6, 512);
+    // Seamless ribbed dark metallic wall cladding (divides 512 evenly: 32px pitch)
+    for (let x = 0; x < 512; x += 32) {
+      ctx.fillStyle = 'rgba(255,255,255,0.04)';
+      ctx.fillRect(x, 0, 8, 512);
+      ctx.fillStyle = 'rgba(0,0,0,0.22)';
+      ctx.fillRect(x + 24, 0, 8, 512);
     }
     // Lower carbon band
-    ctx.fillStyle = '#11151d';
+    ctx.fillStyle = '#131822';
     ctx.fillRect(0, 310, 512, 202);
-    // Bold double crimson racing stripe
+    // Crisp horizontal crimson racing stripe
     ctx.fillStyle = '#e11d48';
     ctx.fillRect(0, 286, 512, 14);
     ctx.fillStyle = '#f8fafc';
     ctx.fillRect(0, 303, 512, 5);
-    // Diagonal subtle chevron graphics on upper band
-    ctx.fillStyle = 'rgba(244,63,94,0.09)';
-    for (let x = -64; x < 580; x += 96) {
-      ctx.beginPath();
-      ctx.moveTo(x, 286);
-      ctx.lineTo(x + 34, 286);
-      ctx.lineTo(x + 84, 150);
-      ctx.lineTo(x + 50, 150);
-      ctx.closePath();
-      ctx.fill();
+    // Seamless subtle accent panels on upper wall (no diagonal cutoffs across repeat boundaries)
+    ctx.fillStyle = 'rgba(255,255,255,0.03)';
+    for (let x = 0; x < 512; x += 128) {
+      ctx.fillRect(x + 6, 42, 116, 224);
     }
   } else {
     // Flagship luxury obsidian + brushed titanium + violet/gold architectural panels
     ctx.fillStyle = '#141724';
     ctx.fillRect(0, 0, 512, 512);
-    // Tall luxury acoustic slat / architectural grid panels
+    // Tall luxury acoustic slat / architectural grid panels (divides 512 evenly: 64px pitch)
     for (let x = 0; x < 512; x += 64) {
       const grad = ctx.createLinearGradient(x, 0, x + 64, 0);
       grad.addColorStop(0, '#1e2236');
@@ -384,105 +378,93 @@ export function createGarageFloorThemeTexture(
   maxAnisotropy: number
 ): THREE.CanvasTexture {
   const [canvas, ctx] = makeCanvas(512, 512);
+  let groutColor = 'rgba(34,30,26,0.58)';
+  let groutWidth = 4;
 
   if (style === 'starter') {
-    // Old worn concrete with warm dust & oil stains
+    // Old worn concrete with warm dust & subtle oil stains
     ctx.fillStyle = '#5c5852';
     ctx.fillRect(0, 0, 512, 512);
-    for (let i = 0; i < 4200; i++) {
-      const v = 72 + Math.floor(Math.random() * 34);
-      ctx.fillStyle = `rgba(${v + 4},${v},${v - 5},0.35)`;
+    for (let i = 0; i < 3600; i++) {
+      const v = 76 + Math.floor(Math.random() * 28);
+      ctx.fillStyle = `rgba(${v + 3},${v},${v - 4},0.28)`;
       ctx.fillRect(Math.random() * 512, Math.random() * 512, 3, 3);
     }
-    // Dark oil patches
-    for (let i = 0; i < 5; i++) {
-      const rx = Math.random() * 440 + 36;
-      const ry = Math.random() * 440 + 36;
-      const grad = ctx.createRadialGradient(rx, ry, 6, rx, ry, 42 + Math.random() * 36);
-      grad.addColorStop(0, 'rgba(28,24,20,0.48)');
-      grad.addColorStop(1, 'rgba(28,24,20,0)');
+    // Soft seamless oil patches kept away from tile edges
+    for (let i = 0; i < 4; i++) {
+      const rx = 110 + Math.random() * 292;
+      const ry = 110 + Math.random() * 292;
+      const r = 42 + Math.random() * 28;
+      const grad = ctx.createRadialGradient(rx, ry, 6, rx, ry, r);
+      grad.addColorStop(0, 'rgba(30,26,22,0.34)');
+      grad.addColorStop(1, 'rgba(30,26,22,0)');
       ctx.fillStyle = grad;
-      ctx.fillRect(rx - 80, ry - 80, 160, 160);
+      ctx.fillRect(rx - r, ry - r, r * 2, r * 2);
     }
-    ctx.strokeStyle = 'rgba(34,30,26,0.72)';
-    ctx.lineWidth = 4;
+    groutColor = 'rgba(34,30,26,0.55)';
+    groutWidth = 4;
   } else if (style === 'double') {
     // Classic slate-gray epoxy floor
     ctx.fillStyle = '#5b6675';
     ctx.fillRect(0, 0, 512, 512);
-    for (let i = 0; i < 2400; i++) {
-      const v = 86 + Math.floor(Math.random() * 26);
-      ctx.fillStyle = `rgba(${v},${v + 6},${v + 14},0.28)`;
+    for (let i = 0; i < 2000; i++) {
+      const v = 88 + Math.floor(Math.random() * 20);
+      ctx.fillStyle = `rgba(${v},${v + 5},${v + 12},0.22)`;
       ctx.fillRect(Math.random() * 512, Math.random() * 512, 2, 2);
     }
-    ctx.strokeStyle = 'rgba(36,46,60,0.68)';
-    ctx.lineWidth = 3;
+    groutColor = 'rgba(36,46,60,0.48)';
+    groutWidth = 4;
   } else if (style === 'pro') {
     // Clean modern light-gray tiled auto center floor
-    ctx.fillStyle = '#8b94a0';
+    ctx.fillStyle = '#838d9a';
     ctx.fillRect(0, 0, 512, 512);
     for (let y = 0; y < 512; y += 128) {
       for (let x = 0; x < 512; x += 128) {
         const alt = ((x + y) / 128) % 2 === 0;
-        ctx.fillStyle = alt ? '#8e98a6' : '#7f8998';
-        ctx.fillRect(x + 2, y + 2, 124, 124);
+        ctx.fillStyle = alt ? '#8c96a4' : '#808a98';
+        ctx.fillRect(x, y, 128, 128);
       }
     }
-    ctx.strokeStyle = 'rgba(30,41,59,0.55)';
-    ctx.lineWidth = 3;
+    groutColor = 'rgba(38,48,64,0.36)';
+    groutWidth = 4;
   } else if (style === 'tuning') {
-    // Glossy dark charcoal race garage floor with crisp checker tile contrast
-    ctx.fillStyle = '#20242e';
-    ctx.fillRect(0, 0, 512, 512);
-    for (let y = 0; y < 512; y += 64) {
-      for (let x = 0; x < 512; x += 64) {
-        const alt = ((x + y) / 64) % 2 === 0;
-        ctx.fillStyle = alt ? '#232833' : '#1b1f28';
-        ctx.fillRect(x + 1, y + 1, 62, 62);
-      }
-    }
-    ctx.strokeStyle = 'rgba(244,63,94,0.18)';
-    ctx.lineWidth = 2;
-  } else {
-    // Ultra-modern luxury obsidian marble-epoxy showroom tiles
-    ctx.fillStyle = '#141722';
+    // Clean even dark charcoal motorsport garage floor (neutral grout — zero red/cyan shimmer!)
+    ctx.fillStyle = '#252a34';
     ctx.fillRect(0, 0, 512, 512);
     for (let y = 0; y < 512; y += 128) {
       for (let x = 0; x < 512; x += 128) {
-        ctx.fillStyle = ((x + y) / 128) % 2 === 0 ? '#181c2b' : '#121521';
-        ctx.fillRect(x + 2, y + 2, 124, 124);
+        const alt = ((x + y) / 128) % 2 === 0;
+        ctx.fillStyle = alt ? '#292f3b' : '#232833';
+        ctx.fillRect(x, y, 128, 128);
       }
     }
-    // Subtle luxury veining
-    ctx.strokeStyle = 'rgba(168,85,247,0.14)';
-    ctx.lineWidth = 1.5;
-    for (let i = 0; i < 8; i++) {
-      ctx.beginPath();
-      ctx.moveTo(Math.random() * 512, Math.random() * 512);
-      ctx.bezierCurveTo(
-        Math.random() * 512,
-        Math.random() * 512,
-        Math.random() * 512,
-        Math.random() * 512,
-        Math.random() * 512,
-        Math.random() * 512
-      );
-      ctx.stroke();
+    groutColor = 'rgba(148,163,184,0.16)';
+    groutWidth = 4;
+  } else {
+    // Clean luxury obsidian-slate showroom tiles with uniform subtle seams
+    ctx.fillStyle = '#181c28';
+    ctx.fillRect(0, 0, 512, 512);
+    for (let y = 0; y < 512; y += 128) {
+      for (let x = 0; x < 512; x += 128) {
+        ctx.fillStyle = ((x + y) / 128) % 2 === 0 ? '#1d2232' : '#161a27';
+        ctx.fillRect(x, y, 128, 128);
+      }
     }
-    ctx.strokeStyle = 'rgba(234,179,8,0.28)';
-    ctx.lineWidth = 3;
+    groutColor = 'rgba(203,185,142,0.22)';
+    groutWidth = 4;
   }
 
-  for (let p = 0; p <= 512; p += 128) {
-    ctx.beginPath();
-    ctx.moveTo(p, 0);
-    ctx.lineTo(p, 512);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.moveTo(0, p);
-    ctx.lineTo(512, p);
-    ctx.stroke();
+  // Seamless uniform grout lines (half-width along 0 and 512 edges so tiling never doubles!)
+  const halfG = groutWidth / 2;
+  ctx.fillStyle = groutColor;
+  for (let p = 128; p < 512; p += 128) {
+    ctx.fillRect(p - halfG, 0, groutWidth, 512);
+    ctx.fillRect(0, p - halfG, 512, groutWidth);
   }
+  ctx.fillRect(0, 0, halfG, 512);
+  ctx.fillRect(512 - halfG, 0, halfG, 512);
+  ctx.fillRect(0, 0, 512, halfG);
+  ctx.fillRect(0, 512 - halfG, 512, halfG);
 
   return finalizeTexture(canvas, maxAnisotropy, 4, 4, true);
 }

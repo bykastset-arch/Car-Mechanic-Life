@@ -117,7 +117,8 @@ export class GarageWorld {
   private doorMat!: THREE.MeshStandardMaterial;
   private garageWallMat!: THREE.MeshStandardMaterial;
   private mainFloorMat!: THREE.MeshStandardMaterial;
-  private extFloorMats: THREE.MeshStandardMaterial[] = [];
+  private extFloorEntries: { mat: THREE.MeshStandardMaterial; bayStartX: number; bayWidth: number }[] = [];
+  private extWallEntries: { mat: THREE.MeshStandardMaterial; bayStartX: number; bayWidth: number }[] = [];
   private baySteelMat!: THREE.MeshStandardMaterial;
   private bayDarkSteelMat!: THREE.MeshStandardMaterial;
   private bayRoofMat!: THREE.MeshStandardMaterial;
@@ -128,6 +129,8 @@ export class GarageWorld {
   private liftArmMats: THREE.MeshStandardMaterial[] = [];
   private wallThemeTextures = new Map<GarageThemeStyle, THREE.CanvasTexture>();
   private floorThemeTextures = new Map<GarageThemeStyle, THREE.CanvasTexture>();
+  private extFloorTexCache = new Map<string, THREE.CanvasTexture>();
+  private extWallTexCache = new Map<string, THREE.CanvasTexture>();
   private currentGarageStyle: GarageThemeStyle | null = null;
   private _trafficSnapshot: { x: number; z: number; dir: 1 | -1; len: number }[] = [];
   private lastSignalVisualKey = '';
@@ -656,21 +659,19 @@ export class GarageWorld {
       polygonOffsetFactor: -1,
     });
 
-    // Garage floor (satin-matte epoxy/concrete — zero harsh glare hotspot!)
+    // Garage floor (clean satin-matte epoxy/concrete — no colored bumpMap fringing or Z-fighting seam!)
     this.mainFloorMat = new THREE.MeshStandardMaterial({
       map: floorMaps,
-      bumpMap: floorMaps,
-      bumpScale: 0.022,
       roughness: 0.86,
       metalness: 0.04,
-      envMapIntensity: 0.48,
+      envMapIntensity: 0.44,
     });
-    const floor = new THREE.Mesh(new THREE.BoxGeometry(16.4, 0.12, 14.4), this.mainFloorMat);
+    const floor = new THREE.Mesh(new THREE.BoxGeometry(16.0, 0.12, 14.4), this.mainFloorMat);
     floor.position.set(0, -0.02, -1);
     floor.receiveShadow = true;
     this.group.add(floor);
 
-    // Crisp White Painted Bay Rectangles & Drainage Grates (iconic screenshot detail!)
+    // Crisp White Painted Bay Rectangles & Drainage Grates (staggered Y prevents overlap shimmer!)
     [-1.85, 1.85].forEach((ox) => {
       const strip = new THREE.Mesh(new THREE.PlaneGeometry(0.11, 6.6), whiteLineMat);
       strip.rotation.x = -Math.PI / 2;
@@ -680,7 +681,7 @@ export class GarageWorld {
     [-4.5, 2.1].forEach((oz) => {
       const cross = new THREE.Mesh(new THREE.PlaneGeometry(3.8, 0.11), whiteLineMat);
       cross.rotation.x = -Math.PI / 2;
-      cross.position.set(0, 0.048, oz);
+      cross.position.set(0, 0.0485, oz);
       this.group.add(cross);
     });
     // Side bay white line markings
@@ -699,18 +700,18 @@ export class GarageWorld {
     });
     const drainMain = new THREE.Mesh(new THREE.PlaneGeometry(9.2, 0.28), drainMat);
     drainMain.rotation.x = -Math.PI / 2;
-    drainMain.position.set(-0.2, 0.046, -1.2);
+    drainMain.position.set(-0.2, 0.0465, -1.2);
     drainMain.receiveShadow = true;
     this.group.add(drainMain);
 
     const drainLeft = new THREE.Mesh(new THREE.PlaneGeometry(0.28, 7.6), drainMat);
     drainLeft.rotation.x = -Math.PI / 2;
-    drainLeft.position.set(-4.6, 0.046, 0.4);
+    drainLeft.position.set(-4.6, 0.0452, 0.4);
     drainLeft.receiveShadow = true;
     this.group.add(drainLeft);
 
-    // Walls (Back, Left, Right, Front with opening)
-    const backWall = new THREE.Mesh(new THREE.BoxGeometry(16.4, 5.8, 0.4), wallMat);
+    // Walls (Back, Left, Right, Front with opening) — exact 16.0m width butts cleanly against Bay #2
+    const backWall = new THREE.Mesh(new THREE.BoxGeometry(16.0, 5.8, 0.4), wallMat);
     backWall.position.set(0, 2.9, -8);
     backWall.castShadow = true;
     backWall.receiveShadow = true;
@@ -1483,14 +1484,23 @@ export class GarageWorld {
       const g = new THREE.Group();
       g.visible = false;
 
+      const bayStartX = bayCenterX - bayWidth / 2;
+      const extFloorTex = this.getWorldAlignedBayTexture(
+        this.extFloorTexCache,
+        'starter',
+        floorMaps,
+        bayStartX,
+        bayWidth,
+        4.0,
+        4.0
+      );
       const extFloorMat = new THREE.MeshStandardMaterial({
-        map: floorMaps,
-        bumpMap: floorMaps,
-        bumpScale: 0.028,
-        roughness: 0.68,
-        metalness: 0.08,
+        map: extFloorTex,
+        roughness: 0.86,
+        metalness: 0.04,
+        envMapIntensity: 0.44,
       });
-      this.extFloorMats.push(extFloorMat);
+      this.extFloorEntries.push({ mat: extFloorMat, bayStartX, bayWidth });
       const extFloor = new THREE.Mesh(new THREE.BoxGeometry(bayWidth, 0.12, 14.4), extFloorMat);
       extFloor.position.set(bayCenterX, -0.02, -1);
       extFloor.receiveShadow = true;
@@ -1506,17 +1516,32 @@ export class GarageWorld {
       [-4.5, 2.1].forEach((oz) => {
         const cross = new THREE.Mesh(new THREE.PlaneGeometry(3.8, 0.11), whiteLineMat);
         cross.rotation.x = -Math.PI / 2;
-        cross.position.set(bayCenterX, 0.048, oz);
+        cross.position.set(bayCenterX, 0.0485, oz);
         g.add(cross);
       });
       const extDrain = new THREE.Mesh(new THREE.PlaneGeometry(bayWidth - 0.6, 0.28), drainMat);
       extDrain.rotation.x = -Math.PI / 2;
-      extDrain.position.set(bayCenterX, 0.046, -1.2);
+      extDrain.position.set(bayCenterX, 0.0465, -1.2);
       extDrain.receiveShadow = true;
       g.add(extDrain);
 
-      // Back wall
-      const extBack = new THREE.Mesh(new THREE.BoxGeometry(bayWidth, 5.8, 0.4), wallMat);
+      // Back wall with world-aligned seamless UV mapping matching Bay #1
+      const extWallTex = this.getWorldAlignedBayTexture(
+        this.extWallTexCache,
+        'starter',
+        starterWallTex,
+        bayStartX,
+        bayWidth,
+        8.0,
+        1.0
+      );
+      const extWallMat = new THREE.MeshStandardMaterial({
+        map: extWallTex,
+        roughness: 0.9,
+        metalness: 0.04,
+      });
+      this.extWallEntries.push({ mat: extWallMat, bayStartX, bayWidth });
+      const extBack = new THREE.Mesh(new THREE.BoxGeometry(bayWidth, 5.8, 0.4), extWallMat);
       extBack.position.set(bayCenterX, 2.9, -8);
       extBack.castShadow = true;
       extBack.receiveShadow = true;
@@ -1582,19 +1607,19 @@ export class GarageWorld {
       accentStrip.position.set(bayCenterX, 3.6, -7.76);
       g.add(accentStrip);
 
-      // Roof deck with framed skylight atrium, mullions, rafters & front parapet fascia
-      const extRoofL = new THREE.Mesh(new THREE.BoxGeometry(bayWidth + 0.15, 0.34, 4.6), this.bayRoofMat);
+      // Roof deck with framed skylight atrium, mullions, rafters & flush front fascia (zero inter-bay overlap)
+      const extRoofL = new THREE.Mesh(new THREE.BoxGeometry(bayWidth, 0.34, 4.6), this.bayRoofMat);
       extRoofL.position.set(bayCenterX, 5.92, -5.8);
       g.add(extRoofL);
-      const extRoofF = new THREE.Mesh(new THREE.BoxGeometry(bayWidth + 0.15, 0.34, 4.6), this.bayRoofMat);
+      const extRoofF = new THREE.Mesh(new THREE.BoxGeometry(bayWidth, 0.34, 4.6), this.bayRoofMat);
       extRoofF.position.set(bayCenterX, 5.92, 3.8);
       g.add(extRoofF);
-      // Front & rear fascia cap trim for a finished roofline silhouette
-      const frontFascia = new THREE.Mesh(new THREE.BoxGeometry(bayWidth + 0.18, 0.36, 0.24), darkSteelMat);
+      // Front fascia cap trim flush with adjacent bay roofs
+      const frontFascia = new THREE.Mesh(new THREE.BoxGeometry(bayWidth, 0.36, 0.24), darkSteelMat);
       frontFascia.position.set(bayCenterX, 5.98, 6.18);
       g.add(frontFascia);
       const extSkylight = new THREE.Mesh(
-        new THREE.PlaneGeometry(bayWidth, 5.2),
+        new THREE.PlaneGeometry(bayWidth, 5.0),
         this.baySkylightMat
       );
       extSkylight.rotation.x = -Math.PI / 2;
@@ -3668,6 +3693,31 @@ export class GarageWorld {
     this.group.add(this.rainPoints);
   }
 
+  private getWorldAlignedBayTexture(
+    cache: Map<string, THREE.CanvasTexture>,
+    style: GarageThemeStyle,
+    baseTex: THREE.CanvasTexture,
+    bayStartX: number,
+    bayWidth: number,
+    tileWorldWidth: number,
+    repeatY: number
+  ): THREE.CanvasTexture {
+    const key = `${style}:${bayStartX.toFixed(2)}:${bayWidth.toFixed(2)}`;
+    const existing = cache.get(key);
+    if (existing) return existing;
+    const cloned = baseTex.clone();
+    cloned.wrapS = THREE.RepeatWrapping;
+    cloned.wrapT = THREE.RepeatWrapping;
+    cloned.repeat.set(bayWidth / tileWorldWidth, repeatY);
+    const rawOff = ((bayStartX - -8.0) / tileWorldWidth) % 1;
+    cloned.offset.set(rawOff < 0 ? rawOff + 1 : rawOff, 0);
+    cloned.colorSpace = THREE.SRGBColorSpace;
+    cloned.anisotropy = Math.min(8, this.maxAniso);
+    cloned.needsUpdate = true;
+    cache.set(key, cloned);
+    return cloned;
+  }
+
   public setGarageTier(liftCount: number) {
     const showBay2 = liftCount >= 2;
     const showBay3 = liftCount >= 3;
@@ -3828,18 +3878,41 @@ export class GarageWorld {
     this.garageWallMat.metalness = spec.wallMetal;
     this.garageWallMat.needsUpdate = true;
 
+    this.extWallEntries.forEach(({ mat, bayStartX, bayWidth }) => {
+      mat.map = this.getWorldAlignedBayTexture(
+        this.extWallTexCache,
+        style,
+        wallTex,
+        bayStartX,
+        bayWidth,
+        8.0,
+        1.0
+      );
+      mat.roughness = spec.wallRough;
+      mat.metalness = spec.wallMetal;
+      mat.needsUpdate = true;
+    });
+
     this.mainFloorMat.map = floorMaps;
-    this.mainFloorMat.bumpMap = floorMaps;
+    this.mainFloorMat.bumpMap = null;
     this.mainFloorMat.roughness = spec.floorRough;
     this.mainFloorMat.metalness = spec.floorMetal;
     this.mainFloorMat.needsUpdate = true;
 
-    this.extFloorMats.forEach((fm) => {
-      fm.map = floorMaps;
-      fm.bumpMap = floorMaps;
-      fm.roughness = spec.floorRough;
-      fm.metalness = spec.floorMetal;
-      fm.needsUpdate = true;
+    this.extFloorEntries.forEach(({ mat, bayStartX, bayWidth }) => {
+      mat.map = this.getWorldAlignedBayTexture(
+        this.extFloorTexCache,
+        style,
+        floorMaps,
+        bayStartX,
+        bayWidth,
+        4.0,
+        4.0
+      );
+      mat.bumpMap = null;
+      mat.roughness = spec.floorRough;
+      mat.metalness = spec.floorMetal;
+      mat.needsUpdate = true;
     });
 
     this.doorMat.color.setHex(spec.doorTint);

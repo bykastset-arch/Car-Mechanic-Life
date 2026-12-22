@@ -112,6 +112,9 @@ export class EmployeeActor {
   public readonly group = new THREE.Group();
   public readonly suitColor: string;
 
+  private poseRoot: THREE.Group;
+  private creeperGroup: THREE.Group;
+  private shadowDisc: THREE.Mesh;
   private leftLegPivot: THREE.Group;
   private rightLegPivot: THREE.Group;
   private leftKneePivot: THREE.Group;
@@ -143,10 +146,22 @@ export class EmployeeActor {
   private workPhase = 0;
   private velX = 0;
   private velZ = 0;
+  private smoothSteerX = 0;
+  private smoothSteerZ = 0;
   private wasWalking = false;
   private walkBlend = 0;
+  private lieBlend = 0;
+  private lastStationKey = '';
   private currentAction = 'Свободен';
   private currentPhase: EmployeeStatusSnapshot['phase'] = 'idle';
+
+  public isWalkingNow(): boolean {
+    return this.wasWalking;
+  }
+
+  public isLyingNow(): boolean {
+    return this.lieBlend > 0.25;
+  }
 
   constructor(emp: EmployeeDef) {
     this.id = emp.id;
@@ -161,13 +176,43 @@ export class EmployeeActor {
 
     // Ground contact shadow disc
     this.shadowTex = createContactShadowTexture();
-    const shadowDisc = new THREE.Mesh(
+    this.shadowDisc = new THREE.Mesh(
       new THREE.PlaneGeometry(0.95, 0.95),
       new THREE.MeshBasicMaterial({ map: this.shadowTex, transparent: true, depthWrite: false, opacity: 0.9 })
     );
-    shadowDisc.rotation.x = -Math.PI / 2;
-    shadowDisc.position.y = 0.015;
-    this.group.add(shadowDisc);
+    this.shadowDisc.rotation.x = -Math.PI / 2;
+    this.shadowDisc.position.y = 0.048;
+    this.group.add(this.shadowDisc);
+
+    // Rolling mechanic creeper board (appears automatically when lying down under lifted cars)
+    this.creeperGroup = new THREE.Group();
+    this.creeperGroup.visible = false;
+    const creeperFrameMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.72, roughness: 0.42 });
+    const creeperPadMat = new THREE.MeshStandardMaterial({ color: 0x991b1b, roughness: 0.68, metalness: 0.08 });
+    const creeperHeadMat = new THREE.MeshStandardMaterial({ color: 0xeab308, roughness: 0.62 });
+    const creeperDeck = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.045, 1.38), creeperPadMat);
+    creeperDeck.position.set(0, 0.122, 0.12);
+    creeperDeck.castShadow = true;
+    this.creeperGroup.add(creeperDeck);
+    const creeperRail = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.032, 1.44), creeperFrameMat);
+    creeperRail.position.set(0, 0.102, 0.12);
+    this.creeperGroup.add(creeperRail);
+    const creeperHeadrest = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.065, 0.24), creeperHeadMat);
+    creeperHeadrest.position.set(0, 0.162, 0.66);
+    creeperHeadrest.rotation.x = -0.14;
+    this.creeperGroup.add(creeperHeadrest);
+    const casterGeo = new THREE.CylinderGeometry(0.038, 0.038, 0.028, 10);
+    [[-0.26, -0.48], [0.26, -0.48], [-0.26, 0.72], [0.26, 0.72]].forEach(([cx, cz]) => {
+      const caster = new THREE.Mesh(casterGeo, creeperFrameMat);
+      caster.rotation.z = Math.PI / 2;
+      caster.position.set(cx, 0.078, cz);
+      this.creeperGroup.add(caster);
+    });
+    this.group.add(this.creeperGroup);
+
+    // Pose root wraps legs + bodyRoot so lying flat on the creeper rotates the entire character cleanly
+    this.poseRoot = new THREE.Group();
+    this.group.add(this.poseRoot);
 
     // Materials
     this.workwearTex = createWorkwearTexture(colors.overalls, colors.shirt, look.safetyStripe, shortName);
@@ -255,12 +300,12 @@ export class EmployeeActor {
     this.leftKneePivot = leftLeg.kneePivot;
     this.rightLegPivot = rightLeg.hipPivot;
     this.rightKneePivot = rightLeg.kneePivot;
-    this.group.add(this.leftLegPivot, this.rightLegPivot);
+    this.poseRoot.add(this.leftLegPivot, this.rightLegPivot);
 
     // Body root (hips + torso + arms + head) for natural walk/work bounce
     this.bodyRoot = new THREE.Group();
     this.bodyRoot.position.set(0, 0.8, 0);
-    this.group.add(this.bodyRoot);
+    this.poseRoot.add(this.bodyRoot);
 
     // Pelvis / hip block connecting legs seamlessly
     const pelvis = new THREE.Mesh(new THREE.CylinderGeometry(0.195, 0.205, 0.16, 14), overallsMat);
@@ -608,10 +653,11 @@ export class EmployeeActor {
       new THREE.SpriteMaterial({
         map: this.labelTex,
         transparent: true,
-        depthTest: true,
+        depthTest: false,
         depthWrite: false,
       })
     );
+    this.labelSprite.renderOrder = 12;
     this.labelSprite.position.set(0, 2.15, 0);
     this.labelSprite.scale.set(1.08, 0.28, 1);
     this.group.add(this.labelSprite);
@@ -688,12 +734,14 @@ export class EmployeeActor {
     let crouch = false;
     let activeTool: 'none' | 'wrench' | 'scanner' | 'oil' | 'spray' = 'none';
 
-    // Exact standoffs computed from the actual car dimensions so mechanics never clip into bumpers or fenders
-    const frontStand = Math.max(2.65, (targetCarFootprint?.halfZ ?? 2.45) + 0.16);
-    const sideStand = Math.max(1.52, (targetCarFootprint?.halfX ?? 1.05) + 0.16);
-    const paintRx = Math.max(1.78, (targetCarFootprint?.halfX ?? 1.05) + 0.28);
-    const paintRz = Math.max(2.68, (targetCarFootprint?.halfZ ?? 2.45) + 0.28);
+    // Snug standoffs just outside carObstacles so mechanics actually reach into the open hood, wheels & doors without clipping
+    const frontStand = Math.max(2.38, (targetCarFootprint?.halfZ ?? 2.30) + 0.08);
+    const sideStand = Math.max(1.28, (targetCarFootprint?.halfX ?? 0.96) + 0.08);
+    const paintRx = Math.max(1.52, (targetCarFootprint?.halfX ?? 0.96) + 0.34);
+    const paintRz = Math.max(2.58, (targetCarFootprint?.halfZ ?? 2.30) + 0.34);
     let allowUnderOwnBay = false;
+    let shouldLieUnderCar = false;
+    let stationKey = 'idle';
 
     if (order && bayCenter) {
       active = true;
@@ -714,12 +762,14 @@ export class EmployeeActor {
         this.currentPhase = 'working';
         if (ot === 'oil_change' || ot === 'full_service') {
           this.currentAction = 'Слив старого масла под днищем';
-          targetX = bayCenter.x - 0.95;
-          targetZ = bayCenter.z + 0.85;
+          targetX = bayCenter.x;
+          targetZ = bayCenter.z + 0.55;
           desiredLiftHeight = 1.62;
           desiredHoodOpen = false;
           activeTool = 'oil';
           allowUnderOwnBay = true;
+          shouldLieUnderCar = true;
+          stationKey = `${order.id}:drain`;
         } else if (ot === 'brake_service' || ot === 'tires_service' || ot === 'suspension_repair' || ot === 'rally_prep' || ot === 'offroad_lift' || ot === 'steering_rack') {
           this.currentAction =
             ot === 'tires_service'
@@ -736,13 +786,16 @@ export class EmployeeActor {
         } else if (ot === 'door_replace' || ot === 'rust_weld') {
           this.currentAction = ot === 'rust_weld' ? 'Сварка порогов и снятие двери' : 'Откручивание петель двери';
           targetX = bayCenter.x - sideStand;
-          targetZ = bayCenter.z + 0.85;
+          targetZ = bayCenter.z + 1.05;
           desiredLiftHeight = 0;
           desiredHoodOpen = false;
           activeTool = 'wrench';
         } else if (ot === 'paint_job' || ot === 'vip_detailing' || ot === 'body_restoration') {
           this.currentAction = 'Грунтование кузова (левая сторона)';
-          const angle = p * 0.24;
+          // Calm discrete paint station stops (prevents continuous target drift shuffling)
+          const station = Math.floor((p - 14) / 7.5);
+          const angles = [-Math.PI * 0.72, -Math.PI * 0.32, Math.PI * 0.12];
+          const angle = angles[Math.max(0, Math.min(angles.length - 1, station))];
           targetX = bayCenter.x + Math.sin(angle) * paintRx;
           targetZ = bayCenter.z + Math.cos(angle) * paintRz;
           desiredLiftHeight = 0;
@@ -759,12 +812,14 @@ export class EmployeeActor {
         } else if (ot === 'transmission_service' || ot === 'clutch_slip' || ot === 'exhaust_leak') {
           this.currentAction =
             ot === 'exhaust_leak' ? 'Снятие выхлопной трубы' : 'Разборка картера КПП и сцепления';
-          targetX = bayCenter.x + 1.05;
-          targetZ = bayCenter.z - 0.1;
+          targetX = bayCenter.x;
+          targetZ = bayCenter.z - 0.15;
           desiredLiftHeight = 1.62;
           desiredHoodOpen = false;
           activeTool = 'wrench';
           allowUnderOwnBay = true;
+          shouldLieUnderCar = true;
+          stationKey = `${order.id}:underbody`;
         } else {
           this.currentAction = 'Разборка узлов под капотом';
           targetX = bayCenter.x;
@@ -777,12 +832,14 @@ export class EmployeeActor {
         this.currentPhase = 'working';
         if (ot === 'oil_change') {
           this.currentAction = 'Замена масляного фильтра';
-          targetX = bayCenter.x + 0.95;
-          targetZ = bayCenter.z + 1.05;
+          targetX = bayCenter.x;
+          targetZ = bayCenter.z + 0.65;
           desiredLiftHeight = 1.62;
           desiredHoodOpen = false;
           activeTool = 'wrench';
           allowUnderOwnBay = true;
+          shouldLieUnderCar = true;
+          stationKey = `${order.id}:filter_under`;
         } else if (ot === 'brake_service' || ot === 'tires_service' || ot === 'suspension_repair' || ot === 'rally_prep' || ot === 'offroad_lift' || ot === 'steering_rack') {
           this.currentAction =
             ot === 'tires_service'
@@ -798,7 +855,9 @@ export class EmployeeActor {
           activeTool = 'wrench';
         } else if (ot === 'paint_job' || ot === 'vip_detailing' || ot === 'body_restoration' || ot === 'rust_weld') {
           this.currentAction = 'Покраска кузова пульверизатором';
-          const angle = p * 0.28;
+          const station = Math.floor((p - 36) / 8);
+          const angles = [Math.PI * 0.28, Math.PI * 0.72, -Math.PI * 0.85];
+          const angle = angles[Math.max(0, Math.min(angles.length - 1, station))];
           targetX = bayCenter.x + Math.sin(angle) * paintRx;
           targetZ = bayCenter.z + Math.cos(angle) * paintRz;
           desiredLiftHeight = 0;
@@ -808,7 +867,7 @@ export class EmployeeActor {
         } else if (ot === 'door_replace') {
           this.currentAction = 'Навеска и затяжка новой двери';
           targetX = bayCenter.x - sideStand;
-          targetZ = bayCenter.z + 0.85;
+          targetZ = bayCenter.z + 1.05;
           desiredLiftHeight = 0;
           desiredHoodOpen = false;
           activeTool = 'wrench';
@@ -871,22 +930,30 @@ export class EmployeeActor {
       }
 
       // If task wants to go under the car, wait cleanly outside the side edge until lift is raised high enough!
+      let ownCarLiftHeight = 1.62;
       if (allowUnderOwnBay) {
         const ownCar = carObstacles.find(
-          (o) => Math.abs(o.x - bayCenter.x) < 0.2 && Math.abs(o.z - bayCenter.z) < 0.2
+          (o) => Math.abs(o.x - bayCenter.x) < 0.25 && Math.abs(o.z - bayCenter.z) < 0.25
         );
-        if (ownCar && ownCar.liftHeight < 1.35) {
-          targetX = bayCenter.x + (targetX >= bayCenter.x ? sideStand : -sideStand);
-          targetZ = bayCenter.z + 0.95;
+        ownCarLiftHeight = ownCar ? ownCar.liftHeight : 0;
+        if (ownCarLiftHeight < 1.32) {
+          shouldLieUnderCar = false;
+          targetX = bayCenter.x - sideStand;
+          targetZ = bayCenter.z + 1.15;
+          stationKey = `${order.id}:wait_lift`;
         }
+      }
+      if (stationKey === 'idle') {
+        stationKey = `${order.id}:${this.currentAction}:${targetX.toFixed(1)}:${targetZ.toFixed(1)}`;
       }
     } else {
       this.currentPhase = 'idle';
       this.currentAction = 'Свободен · ждёт заказ';
+      stationKey = `home:${homePos.x.toFixed(1)}:${homePos.z.toFixed(1)}`;
     }
 
-    // Ensure the raw target point NEVER sits inside any hydraulic lift column (prevents wall push-out jitter!)
-    const postMargin = 0.24;
+    // Ensure the raw target point NEVER sits inside any hydraulic lift column (margin strictly > repulsion pad!)
+    const postMargin = 0.30;
     for (let pi = 0; pi < liftPosts.length; pi++) {
       const post = liftPosts[pi];
       const hx = post.halfX + postMargin;
@@ -908,11 +975,35 @@ export class EmployeeActor {
     const dz = targetZ - this.group.position.z;
     const dist = Math.hypot(dx, dz);
 
-    // Hysteresis prevents rapid walk <-> idle twitching when nudged slightly near target
-    const startWalkDist = active ? 0.36 : 0.48;
+    // Station-aware hysteresis prevents ANY walk <-> idle twitching or shuffling at the repair spot
+    const stationChanged = stationKey !== this.lastStationKey;
+    if (stationChanged) {
+      this.lastStationKey = stationKey;
+    }
+    const startWalkDist = active ? (stationChanged ? 0.32 : 0.62) : 0.58;
     const stopWalkDist = active ? 0.14 : 0.24;
     const isWalking = this.wasWalking ? dist > stopWalkDist : dist > startWalkDist;
     this.wasWalking = isWalking;
+
+    // Detect if mechanic is currently under or right beside a raised vehicle overhang so they duck naturally!
+    let duckForCar = false;
+    const curX = this.group.position.x;
+    const curZ = this.group.position.z;
+    for (let i = 0; i < carObstacles.length; i++) {
+      const obs = carObstacles[i];
+      if (obs.liftHeight >= 0.72 && obs.liftHeight < 2.15) {
+        const margin = isWalking ? 0.42 : 0.25;
+        if (
+          Math.abs(curX - obs.x) < obs.halfX + margin &&
+          Math.abs(curZ - obs.z) < obs.halfZ + margin
+        ) {
+          duckForCar = true;
+          break;
+        }
+      }
+    }
+
+    const isLying = !isWalking && shouldLieUnderCar && active && this.currentPhase === 'working';
 
     const showTool = (t: typeof activeTool, workingSparks: boolean, spraying: boolean) => {
       this.wrenchGroup.visible = t === 'wrench';
@@ -923,85 +1014,107 @@ export class EmployeeActor {
       this.sprayMist.visible = t === 'spray' && spraying;
     };
 
-    // Build smooth desired velocity with soft obstacle steering around cars & lift columns
+    // Build smooth desired velocity — NEVER repel an employee away from the exact car they are repairing!
     let desiredVx = 0;
     let desiredVz = 0;
+    let rawSteerX = 0;
+    let rawSteerZ = 0;
     if (isWalking && dist > 0.001) {
       if (active) this.currentPhase = 'walking';
-      const cruiseSpeed = 2.35;
-      const slowFactor = THREE.MathUtils.clamp(dist / 0.72, 0.25, 1);
+      const cruiseSpeed = duckForCar ? 1.55 : 2.05;
+      const slowFactor = THREE.MathUtils.clamp(dist / 0.85, 0.24, 1);
       desiredVx = (dx / dist) * cruiseSpeed * slowFactor;
       desiredVz = (dz / dist) * cruiseSpeed * slowFactor;
 
-      const px = this.group.position.x;
-      const pz = this.group.position.z;
-      const lookAhead = 0.68;
-      let steerX = 0;
-      let steerZ = 0;
+      const lookAhead = 0.65;
+      const dirX = dx / dist;
+      const dirZ = dz / dist;
 
-      // Soft repulsion around low cars
+      // Soft repulsion around LOW cars (skip own target bay car during final approach so mechanic walks straight up!)
       for (let i = 0; i < carObstacles.length; i++) {
         const obs = carObstacles[i];
-        if (obs.liftHeight >= 1.35) continue;
-        const padX = obs.halfX + 0.34;
-        const padZ = obs.halfZ + 0.34;
-        const relX = px - obs.x;
-        const relZ = pz - obs.z;
-        const futureX = relX + (dx / dist) * lookAhead;
-        const futureZ = relZ + (dz / dist) * lookAhead;
-        if (Math.abs(futureX) < padX && Math.abs(futureZ) < padZ) {
+        if (obs.liftHeight >= 1.25) continue;
+        const isOwnCar =
+          bayCenter !== null &&
+          Math.abs(obs.x - bayCenter.x) < 0.25 &&
+          Math.abs(obs.z - bayCenter.z) < 0.25;
+        // Never push the mechanic away from the side/front they're walking up to service!
+        if (isOwnCar) {
+          const sameSideX = (curX - obs.x) * (targetX - obs.x) >= -0.05;
+          const sameSideZ = (curZ - obs.z) * (targetZ - obs.z) >= -0.05;
+          if (dist < 1.9 && (sameSideX || sameSideZ)) continue;
+        }
+        const padX = obs.halfX + (isOwnCar ? 0.02 : 0.22);
+        const padZ = obs.halfZ + (isOwnCar ? 0.02 : 0.22);
+        const relX = curX - obs.x;
+        const relZ = curZ - obs.z;
+        const futureX = relX + dirX * lookAhead;
+        const futureZ = relZ + dirZ * lookAhead;
+        const penFX = padX - Math.abs(futureX);
+        const penFZ = padZ - Math.abs(futureZ);
+        if (penFX > 0 && penFZ > 0) {
+          const weight = THREE.MathUtils.clamp(Math.min(penFX, penFZ) / 0.42, 0.08, 1);
           const penX = padX - Math.abs(relX);
           const penZ = padZ - Math.abs(relZ);
           if (penX < penZ) {
-            steerX += (relX >= 0 ? 1 : -1) * 1.8;
-            steerZ += (targetZ >= obs.z ? 1 : -1) * 2.1;
+            rawSteerX += (relX >= 0 ? 1 : -1) * 1.15 * weight;
+            rawSteerZ += (targetZ >= obs.z ? 1 : -1) * 1.55 * weight;
           } else {
-            steerX += (targetX >= obs.x ? 1 : -1) * 2.1;
-            steerZ += (relZ >= 0 ? 1 : -1) * 1.8;
+            rawSteerX += (targetX >= obs.x ? 1 : -1) * 1.55 * weight;
+            rawSteerZ += (relZ >= 0 ? 1 : -1) * 1.15 * weight;
           }
         }
       }
 
-      // Soft repulsion around hydraulic lift columns
+      // Soft repulsion around hydraulic lift columns (pad 0.18 < postMargin 0.30 so target is NEVER inside!)
       for (let i = 0; i < liftPosts.length; i++) {
         const post = liftPosts[i];
-        const padX = post.halfX + 0.32;
-        const padZ = post.halfZ + 0.32;
-        const relX = px - post.x;
-        const relZ = pz - post.z;
-        const futureX = relX + (dx / dist) * 0.55;
-        const futureZ = relZ + (dz / dist) * 0.55;
-        if (Math.abs(futureX) < padX && Math.abs(futureZ) < padZ) {
-          const outX = relX >= 0 ? 1 : -1;
-          const outZ = relZ >= 0 ? 1 : -1;
+        const padX = post.halfX + 0.18;
+        const padZ = post.halfZ + 0.18;
+        const relX = curX - post.x;
+        const relZ = curZ - post.z;
+        const futureX = relX + dirX * 0.55;
+        const futureZ = relZ + dirZ * 0.55;
+        const penFX = padX - Math.abs(futureX);
+        const penFZ = padZ - Math.abs(futureZ);
+        if (penFX > 0 && penFZ > 0) {
+          const weight = THREE.MathUtils.clamp(Math.min(penFX, penFZ) / 0.32, 0.08, 1);
           const penX = padX - Math.abs(relX);
           const penZ = padZ - Math.abs(relZ);
           if (penX < penZ) {
-            steerX += outX * 2.4;
-            steerZ += (targetZ >= post.z ? 1 : -1) * 1.4;
+            rawSteerX += (relX >= 0 ? 1 : -1) * 1.45 * weight;
+            rawSteerZ += (targetZ >= post.z ? 1 : -1) * 1.0 * weight;
           } else {
-            steerX += (targetX >= post.x ? 1 : -1) * 1.4;
-            steerZ += outZ * 2.4;
+            rawSteerX += (targetX >= post.x ? 1 : -1) * 1.0 * weight;
+            rawSteerZ += (relZ >= 0 ? 1 : -1) * 1.45 * weight;
           }
         }
-      }
-
-      if (steerX !== 0 || steerZ !== 0) {
-        const combinedX = desiredVx + steerX;
-        const combinedZ = desiredVz + steerZ;
-        const len = Math.hypot(combinedX, combinedZ) || 1;
-        const targetSpd = cruiseSpeed * Math.max(0.45, slowFactor);
-        desiredVx = (combinedX / len) * targetSpd;
-        desiredVz = (combinedZ / len) * targetSpd;
       }
     }
 
-    // Critically smooth velocity & position integration (eliminates snapping & jitter)
-    const velLambda = isWalking ? 6.8 : 9.5;
+    // Filter steering vector across frames so obstacle edges never cause twitching
+    this.smoothSteerX = THREE.MathUtils.damp(this.smoothSteerX, rawSteerX, 5.0, dt);
+    this.smoothSteerZ = THREE.MathUtils.damp(this.smoothSteerZ, rawSteerZ, 5.0, dt);
+    if (isWalking && (Math.abs(this.smoothSteerX) > 0.01 || Math.abs(this.smoothSteerZ) > 0.01)) {
+      const combinedX = desiredVx + this.smoothSteerX;
+      const combinedZ = desiredVz + this.smoothSteerZ;
+      const len = Math.hypot(combinedX, combinedZ) || 1;
+      const slowFactor = THREE.MathUtils.clamp(dist / 0.85, 0.24, 1);
+      const targetSpd = (duckForCar ? 1.55 : 2.05) * Math.max(0.42, slowFactor);
+      desiredVx = (combinedX / len) * targetSpd;
+      desiredVz = (combinedZ / len) * targetSpd;
+    }
+
+    // Critically smooth velocity & position integration with firm foot-plant dead-zone when arrived
+    const velLambda = isWalking ? 5.2 : 10.0;
     this.velX = THREE.MathUtils.damp(this.velX, desiredVx, velLambda, dt);
     this.velZ = THREE.MathUtils.damp(this.velZ, desiredVz, velLambda, dt);
-    const speed = Math.hypot(this.velX, this.velZ);
-    if (speed > 0.01) {
+    let speed = Math.hypot(this.velX, this.velZ);
+    if (!isWalking && speed < 0.08) {
+      this.velX = 0;
+      this.velZ = 0;
+      speed = 0;
+    } else if (speed > 0.015) {
       this.group.position.x += this.velX * dt;
       this.group.position.z += this.velZ * dt;
     }
@@ -1009,21 +1122,42 @@ export class EmployeeActor {
     // Smooth blend factor between locomotion and stationary work/idle pose
     this.walkBlend = THREE.MathUtils.damp(
       this.walkBlend,
-      isWalking && speed > 0.12 ? THREE.MathUtils.clamp(speed / 2.0, 0.25, 1) : 0,
-      7.5,
+      isWalking && speed > 0.14 ? THREE.MathUtils.clamp(speed / 1.9, 0.22, 1) : 0,
+      5.8,
       dt
     );
 
-    // Smooth facing angle
-    if (isWalking && speed > 0.18) {
+    // Smooth facing angle — when lying under a car, align cleanly along the car length (+Z head, -Z feet)
+    if (isLying) {
+      this.group.rotation.y = this.dampAngle(this.group.rotation.y, 0, 5.5, dt);
+    } else if (isWalking && speed > 0.25 && dist > 1.05) {
       const moveYaw = Math.atan2(-this.velX, -this.velZ);
-      this.group.rotation.y = this.dampAngle(this.group.rotation.y, moveYaw, 6.5, dt);
+      this.group.rotation.y = this.dampAngle(this.group.rotation.y, moveYaw, 5.0, dt);
     } else {
       const fdx = lookX - this.group.position.x;
       const fdz = lookZ - this.group.position.z;
-      const faceYaw = Math.atan2(-fdx, -fdz);
-      this.group.rotation.y = this.dampAngle(this.group.rotation.y, faceYaw, 5.5, dt);
+      if (Math.hypot(fdx, fdz) > 0.05) {
+        const faceYaw = Math.atan2(-fdx, -fdz);
+        this.group.rotation.y = this.dampAngle(this.group.rotation.y, faceYaw, 5.2, dt);
+      }
     }
+
+    // Smooth transition onto / off the rolling mechanic creeper
+    this.lieBlend = THREE.MathUtils.damp(this.lieBlend, isLying ? 1 : 0, 5.2, dt);
+    const creeperActive = this.lieBlend > 0.08;
+    this.creeperGroup.visible = creeperActive;
+    if (creeperActive) {
+      const s = THREE.MathUtils.clamp(this.lieBlend * 1.15, 0.01, 1);
+      this.creeperGroup.scale.set(s, 1, s);
+    }
+    this.shadowDisc.scale.setScalar(THREE.MathUtils.lerp(1.0, 1.45, this.lieBlend));
+    this.poseRoot.rotation.x = THREE.MathUtils.damp(this.poseRoot.rotation.x, isLying ? Math.PI / 2 : 0, 5.2, dt);
+    this.poseRoot.position.y = THREE.MathUtils.damp(this.poseRoot.position.y, isLying ? 0.24 : 0, 5.2, dt);
+    this.poseRoot.position.z = THREE.MathUtils.damp(this.poseRoot.position.z, isLying ? -0.78 : 0, 5.2, dt);
+
+    // Floating name label tracks head height cleanly (zero slicing through car doors!)
+    const targetLabelY = isLying ? 0.88 : crouch ? 1.50 : duckForCar ? 1.66 : 2.15;
+    this.labelSprite.position.y = THREE.MathUtils.damp(this.labelSprite.position.y, targetLabelY, 6.0, dt);
 
     // Compute target limb pose (blended smoothly every frame—no instant snaps or backward bending!)
     // Right-handed Three.js facing -Z:
@@ -1036,6 +1170,7 @@ export class EmployeeActor {
     let targetLArm = 0.06;
     let targetRArm = 0.06;
     let targetRArmZ = 0;
+    let targetLArmZ = 0;
     let targetLFore = 0.14;
     let targetRFore = 0.14;
     let targetHipY = 0.80;
@@ -1043,91 +1178,176 @@ export class EmployeeActor {
     let targetBodyX = 0;
     let targetHeadX = 0;
     let targetHeadY = 0;
+    let targetWrenchRoll = 0;
+    let targetOilTilt = 0.65;
+    let sparkScale = 0;
     let toolToShow: typeof activeTool = 'none';
     let showSparks = false;
     let showSpray = false;
 
-    if (isWalking || this.walkBlend > 0.15) {
-      this.walkPhase += dt * (4.2 + speed * 2.4);
-      const swing = Math.sin(this.walkPhase) * 0.48 * this.walkBlend;
-      targetLLeg = swing;
-      targetRLeg = -swing;
-      // Natural knee bend on the trailing/recovering leg
-      targetLKnee = -Math.max(0, -Math.sin(this.walkPhase + 0.5) * 0.46) * this.walkBlend;
-      targetRKnee = -Math.max(0, Math.sin(this.walkPhase + 0.5) * 0.46) * this.walkBlend;
-      targetLArm = -swing * 0.52 + 0.06 * (1 - this.walkBlend);
-      targetRArm = swing * 0.52 + 0.06 * (1 - this.walkBlend);
-      targetLFore = 0.22 + Math.max(0, -swing) * 0.30;
-      targetRFore = 0.22 + Math.max(0, swing) * 0.30;
-      targetHipY = 0.80 + Math.abs(Math.sin(this.walkPhase)) * 0.026 * this.walkBlend;
+    if (isWalking || this.walkBlend > 0.12) {
+      this.walkPhase += dt * (2.6 + speed * 2.1);
+      const swing = Math.sin(this.walkPhase) * 0.40 * this.walkBlend;
+      if (duckForCar) {
+        // Duck-walk cleanly when passing beneath a lifted car overhang
+        targetHipY = 0.58 + Math.abs(Math.sin(this.walkPhase)) * 0.015 * this.walkBlend;
+        targetLLeg = 0.62 + swing * 0.65;
+        targetRLeg = 0.62 - swing * 0.65;
+        targetLKnee = -0.82 - Math.max(0, -Math.sin(this.walkPhase + 0.5) * 0.28) * this.walkBlend;
+        targetRKnee = -0.82 - Math.max(0, Math.sin(this.walkPhase + 0.5) * 0.28) * this.walkBlend;
+        targetBodyX = -0.38;
+        targetHeadX = -0.18;
+      } else {
+        targetLLeg = swing;
+        targetRLeg = -swing;
+        // Natural knee bend on the trailing/recovering leg
+        targetLKnee = -Math.max(0, -Math.sin(this.walkPhase + 0.5) * 0.40) * this.walkBlend;
+        targetRKnee = -Math.max(0, Math.sin(this.walkPhase + 0.5) * 0.40) * this.walkBlend;
+        targetHipY = 0.80 + Math.abs(Math.sin(this.walkPhase)) * 0.016 * this.walkBlend;
+        targetBodyX = -0.04 * this.walkBlend;
+      }
+      targetLArm = -swing * 0.48 + 0.06 * (1 - this.walkBlend);
+      targetRArm = swing * 0.48 + 0.06 * (1 - this.walkBlend);
+      targetLFore = 0.20 + Math.max(0, -swing) * 0.24;
+      targetRFore = 0.20 + Math.max(0, swing) * 0.24;
       targetBodyY = targetHipY;
-      targetBodyX = -0.05 * this.walkBlend;
       toolToShow = active ? activeTool : 'none';
+    } else if (isLying) {
+      // Lying flat on back on the rolling creeper, reaching straight UP at the car's underside!
+      this.workPhase += dt * 2.8;
+      targetHipY = 0.80;
+      targetBodyY = 0.80;
+      targetBodyX = 0;
+      // Slightly bent relaxed knees resting on the creeper
+      targetLLeg = 0.26;
+      targetRLeg = 0.20;
+      targetLKnee = -0.52;
+      targetRKnee = -0.44;
+      // In poseRoot rotated +90 deg X, arm local -Z points STRAIGHT UP (+Y world!) toward the engine pan/exhaust
+      if (activeTool === 'oil') {
+        targetRArm = 0.34 + Math.sin(this.workPhase * 0.65) * 0.08;
+        targetRFore = 1.25 + Math.cos(this.workPhase * 0.65) * 0.14;
+        targetLArm = 0.28;
+        targetLFore = 1.15;
+        targetOilTilt = 0.35;
+      } else {
+        const ratchet = Math.sin(this.workPhase * 1.45);
+        targetRArm = 0.36 + ratchet * 0.14;
+        targetRFore = 1.22 + Math.cos(this.workPhase * 1.45) * 0.18;
+        targetRArmZ = Math.sin(this.workPhase * 0.72) * 0.12;
+        targetWrenchRoll = ratchet * 0.62;
+        targetLArm = 0.32;
+        targetLFore = 1.12;
+        targetLArmZ = -0.08;
+      }
+      targetHeadX = -0.08;
+      targetHeadY = Math.sin(this.workPhase * 0.5) * 0.12;
+      toolToShow = activeTool;
+      const sparkWave = Math.max(0, Math.sin(this.workPhase * 1.45) - 0.38) / 0.62;
+      sparkScale = sparkWave * 1.05;
+      showSparks = activeTool === 'wrench' && sparkScale > 0.08;
     } else {
-      // Grounded one-knee kneel when servicing wheels/brakes (soles & rear knee flush on floor)
+      // Grounded one-knee kneel when servicing wheels/brakes, or ducked crouch under lifted car overhangs
       if (crouch) {
         targetHipY = 0.46;
         targetLLeg = 1.50;
         targetLKnee = -1.50;
         targetRLeg = -0.22;
         targetRKnee = -1.32;
-        targetBodyX = -0.24;
+        targetBodyX = -0.30;
+      } else if (duckForCar) {
+        targetHipY = 0.58;
+        targetLLeg = 0.64;
+        targetLKnee = -0.84;
+        targetRLeg = 0.64;
+        targetRKnee = -0.84;
+        targetBodyX = -0.38;
       } else {
         targetHipY = 0.80;
         targetLLeg = 0;
         targetLKnee = 0;
         targetRLeg = 0;
         targetRKnee = 0;
-        targetBodyX = active ? -0.11 : 0;
+        targetBodyX = active ? (this.currentPhase === 'working' ? -0.28 : -0.08) : 0;
       }
 
       if (active && this.currentPhase === 'working') {
-        this.workPhase += dt * 7.2;
+        this.workPhase += dt * 3.0;
         if (activeTool === 'oil') {
-          targetRArm = 1.05 + Math.sin(this.workPhase * 0.6) * 0.08;
-          targetRFore = 0.52;
-          targetLArm = 0.55;
-          targetLFore = 0.45;
+          if (allowUnderOwnBay) {
+            // Waiting crouched outside before lift finishes rising
+            targetRArm = 0.92;
+            targetRFore = 0.55;
+            targetLArm = 0.72;
+            targetLFore = 0.48;
+            targetHeadX = -0.18;
+            targetOilTilt = 0.4;
+          } else {
+            // Leaning over open engine bay pouring fresh oil smoothly
+            const pourWave = 0.5 + 0.5 * Math.sin(this.workPhase * 0.55);
+            targetRArm = 1.24 + pourWave * 0.08;
+            targetRFore = 0.48 - pourWave * 0.10;
+            targetLArm = 0.92;
+            targetLFore = 0.52;
+            targetOilTilt = 1.15 + pourWave * 0.55;
+            targetHeadX = -0.26;
+          }
         } else if (activeTool === 'spray') {
-          targetRArm = 0.92 + Math.sin(this.workPhase * 0.8) * 0.14;
-          targetRArmZ = Math.sin(this.workPhase * 0.55) * 0.22;
-          targetRFore = 0.4;
-          targetLArm = 0.3;
-          targetLFore = 0.35;
+          // Smooth steady horizontal paint-gun passes across panels
+          targetBodyX = -0.08;
+          targetRArm = 1.18 + Math.sin(this.workPhase * 0.45) * 0.14;
+          targetRArmZ = Math.sin(this.workPhase * 0.85) * 0.28;
+          targetRFore = 0.28 + Math.cos(this.workPhase * 0.45) * 0.08;
+          targetLArm = 0.34;
+          targetLFore = 0.48;
+          targetHeadY = Math.sin(this.workPhase * 0.85) * 0.18;
+          targetHeadX = -0.06;
         } else {
-          targetRArm = 0.92 + Math.sin(this.workPhase) * 0.18;
-          targetRFore = 0.62 + Math.cos(this.workPhase) * 0.26;
-          targetLArm = crouch ? 0.72 : 0.64;
-          targetLFore = crouch ? 0.42 : 0.52;
+          // Realistic two-handed ratcheting/tightening motion reaching into engine bay, door, or wheel hub
+          const ratchet = Math.sin(this.workPhase * 1.45);
+          targetRArm = (crouch ? 1.18 : 1.32) + ratchet * 0.16;
+          targetRFore = 0.42 + Math.cos(this.workPhase * 1.45) * 0.22;
+          targetRArmZ = 0.06 + Math.sin(this.workPhase * 0.72) * 0.10;
+          targetWrenchRoll = ratchet * 0.58;
+          // Left hand steadies the part or braces on the fender/hub
+          targetLArm = (crouch ? 1.02 : 1.14) + Math.sin(this.workPhase * 0.6) * 0.04;
+          targetLFore = crouch ? 0.38 : 0.48;
+          targetLArmZ = -0.08;
+          targetHeadX = crouch ? -0.14 : -0.26;
+          targetHeadY = Math.sin(this.workPhase * 0.45) * 0.08;
         }
-        targetBodyY = targetHipY + Math.sin(this.workPhase * 1.4) * 0.014;
-        targetHeadX = crouch ? 0.08 : -0.16;
+        targetBodyY = targetHipY + Math.sin(this.workPhase * 0.72) * 0.004;
         toolToShow = activeTool;
-        showSparks = Math.sin(this.workPhase * 3.1) > 0.52;
-        showSpray = Math.sin(this.workPhase * 1.2) > -0.2;
+        const sparkWave = Math.max(0, Math.sin(this.workPhase * 1.45) - 0.35) / 0.65;
+        sparkScale = sparkWave * 1.1;
+        showSparks = activeTool === 'wrench' && sparkScale > 0.08;
+        showSpray = activeTool === 'spray' && Math.sin(this.workPhase * 0.85) > -0.65;
       } else if (active && (this.currentPhase === 'diagnosing' || this.currentPhase === 'testing')) {
-        this.workPhase += dt * 3.2;
-        targetLArm = 0.76 + Math.sin(this.workPhase) * 0.05;
+        this.workPhase += dt * 1.9;
+        // Hold OBD-II tablet up with left hand and gently tap screen with right hand
+        targetLArm = 0.84 + Math.sin(this.workPhase * 0.6) * 0.02;
         targetLFore = 0.92;
-        targetRArm = 0.42 + Math.cos(this.workPhase * 1.3) * 0.08;
-        targetRFore = 0.62;
+        targetRArm = 0.72 + Math.max(0, Math.sin(this.workPhase * 1.6)) * 0.16;
+        targetRFore = 0.76;
+        targetRArmZ = -0.18;
         targetBodyY = targetHipY;
-        targetHeadX = -0.14;
+        targetHeadX = -0.16;
+        targetHeadY = Math.sin(this.workPhase * 0.55) * 0.16;
         toolToShow = 'scanner';
       } else {
-        this.workPhase += dt * 1.8;
+        this.workPhase += dt * 1.3;
         targetLArm = 0.06;
         targetRArm = 0.06;
         targetLFore = 0.14;
         targetRFore = 0.14;
-        targetBodyY = targetHipY + Math.sin(this.workPhase) * 0.01;
-        targetHeadX = Math.sin(this.workPhase * 0.5) * 0.04;
-        targetHeadY = Math.sin(this.workPhase * 0.35) * 0.14;
+        targetBodyY = targetHipY + Math.sin(this.workPhase) * 0.004;
+        targetHeadX = Math.sin(this.workPhase * 0.45) * 0.03;
+        targetHeadY = Math.sin(this.workPhase * 0.3) * 0.09;
         toolToShow = 'none';
       }
     }
 
-    const animLambda = 9.0;
+    const animLambda = 6.0;
     this.leftLegPivot.position.y = THREE.MathUtils.damp(this.leftLegPivot.position.y, targetHipY, animLambda, dt);
     this.rightLegPivot.position.y = THREE.MathUtils.damp(this.rightLegPivot.position.y, targetHipY, animLambda, dt);
     this.leftLegPivot.rotation.x = THREE.MathUtils.damp(this.leftLegPivot.rotation.x, targetLLeg, animLambda, dt);
@@ -1135,14 +1355,18 @@ export class EmployeeActor {
     this.leftKneePivot.rotation.x = THREE.MathUtils.damp(this.leftKneePivot.rotation.x, targetLKnee, animLambda, dt);
     this.rightKneePivot.rotation.x = THREE.MathUtils.damp(this.rightKneePivot.rotation.x, targetRKnee, animLambda, dt);
     this.leftArmPivot.rotation.x = THREE.MathUtils.damp(this.leftArmPivot.rotation.x, targetLArm, animLambda, dt);
+    this.leftArmPivot.rotation.z = THREE.MathUtils.damp(this.leftArmPivot.rotation.z, targetLArmZ, 5.5, dt);
     this.rightArmPivot.rotation.x = THREE.MathUtils.damp(this.rightArmPivot.rotation.x, targetRArm, animLambda, dt);
-    this.rightArmPivot.rotation.z = THREE.MathUtils.damp(this.rightArmPivot.rotation.z, targetRArmZ, 7.5, dt);
+    this.rightArmPivot.rotation.z = THREE.MathUtils.damp(this.rightArmPivot.rotation.z, targetRArmZ, 5.5, dt);
     this.leftForearmPivot.rotation.x = THREE.MathUtils.damp(this.leftForearmPivot.rotation.x, targetLFore, animLambda, dt);
     this.rightForearmPivot.rotation.x = THREE.MathUtils.damp(this.rightForearmPivot.rotation.x, targetRFore, animLambda, dt);
+    this.wrenchGroup.rotation.z = THREE.MathUtils.damp(this.wrenchGroup.rotation.z, targetWrenchRoll, 8.0, dt);
+    this.oilCanGroup.rotation.x = THREE.MathUtils.damp(this.oilCanGroup.rotation.x, targetOilTilt, 5.5, dt);
+    this.sparkCluster.scale.setScalar(THREE.MathUtils.damp(this.sparkCluster.scale.x, sparkScale, 12.0, dt));
     this.bodyRoot.position.y = THREE.MathUtils.damp(this.bodyRoot.position.y, targetBodyY, animLambda, dt);
-    this.bodyRoot.rotation.x = THREE.MathUtils.damp(this.bodyRoot.rotation.x, targetBodyX, 7.5, dt);
-    this.headGroup.rotation.x = THREE.MathUtils.damp(this.headGroup.rotation.x, targetHeadX, 7.0, dt);
-    this.headGroup.rotation.y = THREE.MathUtils.damp(this.headGroup.rotation.y, targetHeadY, 6.0, dt);
+    this.bodyRoot.rotation.x = THREE.MathUtils.damp(this.bodyRoot.rotation.x, targetBodyX, 5.2, dt);
+    this.headGroup.rotation.x = THREE.MathUtils.damp(this.headGroup.rotation.x, targetHeadX, 4.8, dt);
+    this.headGroup.rotation.y = THREE.MathUtils.damp(this.headGroup.rotation.y, targetHeadY, 4.4, dt);
     showTool(toolToShow, showSparks, showSpray);
 
     this.drawLabel(shortName);
