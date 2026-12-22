@@ -68,6 +68,7 @@ export interface VehicleVisualHandle {
   steeringWheelPivot: THREE.Group;
   cockpitEyeLocal: THREE.Vector3;
   arch: VehicleArchetype;
+  ownedTextures?: THREE.Texture[];
 }
 
 function getLowerHullProfile(
@@ -195,6 +196,10 @@ export class VehicleFactory {
   private shadowTex: THREE.CanvasTexture;
   private headlightGlareTex: THREE.CanvasTexture;
   private taillightGlareTex: THREE.CanvasTexture;
+  private interiorTexCache = new Map<
+    string,
+    { gaugeTex: THREE.CanvasTexture; badgeTex: THREE.CanvasTexture; screenTex: THREE.CanvasTexture }
+  >();
 
   constructor(maxAnisotropy: number) {
     this.tireTex = createTireTreadTexture(maxAnisotropy);
@@ -211,6 +216,61 @@ export class VehicleFactory {
     return VEHICLE_ARCHETYPES.find((a) => a.id === archetypeId) || VEHICLE_ARCHETYPES[0];
   }
 
+  public disposeVehicle(handle: VehicleVisualHandle) {
+    const sharedTextures = new Set<THREE.Texture>([
+      this.tireTex,
+      this.tireBumpTex,
+      this.rotorTex,
+      this.radiatorTex,
+      this.valveCoverTex,
+      this.shadowTex,
+      this.headlightGlareTex,
+      this.taillightGlareTex,
+    ]);
+    this.interiorTexCache.forEach((c) => {
+      sharedTextures.add(c.gaugeTex);
+      sharedTextures.add(c.badgeTex);
+      sharedTextures.add(c.screenTex);
+    });
+    const disposedMats = new Set<THREE.Material>();
+    handle.group.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (mesh.geometry) mesh.geometry.dispose();
+      const rawMat = mesh.material;
+      const mats = Array.isArray(rawMat) ? rawMat : rawMat ? [rawMat] : [];
+      for (const m of mats) {
+        if (!disposedMats.has(m)) {
+          disposedMats.add(m);
+          const sm = m as THREE.MeshStandardMaterial;
+          if (sm.map && !sharedTextures.has(sm.map)) sm.map.dispose();
+          if (sm.emissiveMap && !sharedTextures.has(sm.emissiveMap)) sm.emissiveMap.dispose();
+          m.dispose();
+        }
+      }
+    });
+    handle.ownedTextures?.forEach((t) => {
+      if (!sharedTextures.has(t)) t.dispose();
+    });
+    handle.ownedTextures = [];
+  }
+
+  public dispose() {
+    this.tireTex.dispose();
+    this.tireBumpTex.dispose();
+    this.rotorTex.dispose();
+    this.radiatorTex.dispose();
+    this.valveCoverTex.dispose();
+    this.shadowTex.dispose();
+    this.headlightGlareTex.dispose();
+    this.taillightGlareTex.dispose();
+    this.interiorTexCache.forEach((c) => {
+      c.gaugeTex.dispose();
+      c.badgeTex.dispose();
+      c.screenTex.dispose();
+    });
+    this.interiorTexCache.clear();
+  }
+
   public createVehicleVisual(vehicle: VehicleInstance): VehicleVisualHandle {
     const arch = this.getArchetype(vehicle.archetypeId);
     const group = new THREE.Group();
@@ -219,6 +279,7 @@ export class VehicleFactory {
     const partTargets = new Map<string, THREE.Object3D>();
     const partMaterials = new Map<string, THREE.MeshStandardMaterial[]>();
     const slotIndicators = new Map<string, THREE.Mesh>();
+    const ownedTextures: THREE.Texture[] = [];
 
     const collectMats = (obj: THREE.Object3D): THREE.MeshStandardMaterial[] => {
       const list: THREE.MeshStandardMaterial[] = [];
@@ -326,6 +387,7 @@ export class VehicleFactory {
       fCtx.fill();
       const flameTex = new THREE.CanvasTexture(fCanvas);
       flameTex.colorSpace = THREE.SRGBColorSpace;
+      ownedTextures.push(flameTex);
       bodyPaintMat.map = flameTex;
       bodyPaintMat.color.setHex(0xffffff);
     }
@@ -341,14 +403,15 @@ export class VehicleFactory {
       roughness: 0.1,
     });
     const glassMat = new THREE.MeshPhysicalMaterial({
-      color: 0x0b1626,
-      metalness: 0.35,
-      roughness: 0.05,
+      color: 0x162436,
+      metalness: 0.25,
+      roughness: 0.06,
       clearcoat: 1.0,
-      clearcoatRoughness: 0.04,
-      envMapIntensity: 1.5,
+      clearcoatRoughness: 0.05,
+      envMapIntensity: 1.2,
       transparent: true,
-      opacity: 0.58,
+      opacity: 0.34,
+      depthWrite: false,
       side: THREE.DoubleSide,
     });
     const interiorMat = new THREE.MeshStandardMaterial({
@@ -454,6 +517,17 @@ export class VehicleFactory {
       group.add(cPillar);
     });
 
+    // B-Pillars & subtle upper roof side rails connecting A-pillar to C-pillar
+    const bPillarZ = wsBotZ - 0.1 - 1.05;
+    [-1, 1].forEach((side) => {
+      const bPillar = new THREE.Mesh(
+        new THREE.BoxGeometry(0.055, Math.max(0.28, roofY - beltY), 0.085),
+        darkTrimMat
+      );
+      bPillar.position.set(side * (cabinW * 0.475), (roofY + beltY) * 0.5, bPillarZ);
+      group.add(bPillar);
+    });
+
     // 3. Detailed Interior Cabin (dashboard, glowing gauges, infotainment, 3-spoke steering wheel with brand emblem, center console, shifter, sculpted seats, pedals, mirror)
     const cabinInterior = new THREE.Group();
     const trimMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.72, roughness: 0.28 });
@@ -461,112 +535,117 @@ export class VehicleFactory {
     const accentColorHex =
       arch.type === 'sports' ? '#f59e0b' : arch.type === 'suv' || arch.type === 'truck' ? '#10b981' : '#38bdf8';
 
-    // Procedural instrument cluster canvas (tachometer + digital speed + speedometer)
-    const gaugeCanvas = document.createElement('canvas');
-    gaugeCanvas.width = 512;
-    gaugeCanvas.height = 192;
-    const gctx = gaugeCanvas.getContext('2d')!;
-    gctx.fillStyle = '#090d14';
-    gctx.fillRect(0, 0, 512, 192);
-    const drawDial = (cx: number, cy: number, r: number, label: string, redline: boolean) => {
-      gctx.strokeStyle = '#334155';
-      gctx.lineWidth = 5;
-      gctx.beginPath();
-      gctx.arc(cx, cy, r, Math.PI * 0.72, Math.PI * 2.28);
-      gctx.stroke();
-      gctx.strokeStyle = redline ? '#ef4444' : '#38bdf8';
-      gctx.lineWidth = 5;
-      gctx.beginPath();
-      gctx.arc(cx, cy, r, Math.PI * (redline ? 1.85 : 0.72), Math.PI * 2.28);
-      gctx.stroke();
-      for (let t = 0; t <= 8; t++) {
-        const a = Math.PI * (0.72 + (t / 8) * 1.56);
-        gctx.strokeStyle = redline && t >= 7 ? '#ef4444' : '#e2e8f0';
-        gctx.lineWidth = 3;
+    // Cached procedural interior textures per archetype (avoids redrawing 3 canvases & uploading 3 GPU textures on every spawn!)
+    let cachedInterior = this.interiorTexCache.get(arch.id);
+    if (!cachedInterior) {
+      const gaugeCanvas = document.createElement('canvas');
+      gaugeCanvas.width = 512;
+      gaugeCanvas.height = 192;
+      const gctx = gaugeCanvas.getContext('2d')!;
+      gctx.fillStyle = '#090d14';
+      gctx.fillRect(0, 0, 512, 192);
+      const drawDial = (cx: number, cy: number, r: number, label: string, redline: boolean) => {
+        gctx.strokeStyle = '#334155';
+        gctx.lineWidth = 5;
         gctx.beginPath();
-        gctx.moveTo(cx + Math.cos(a) * (r - 12), cy + Math.sin(a) * (r - 12));
-        gctx.lineTo(cx + Math.cos(a) * (r - 3), cy + Math.sin(a) * (r - 3));
+        gctx.arc(cx, cy, r, Math.PI * 0.72, Math.PI * 2.28);
         gctx.stroke();
-      }
-      gctx.strokeStyle = '#f59e0b';
-      gctx.lineWidth = 3;
-      const needleA = Math.PI * (redline ? 1.15 : 0.85);
-      gctx.beginPath();
-      gctx.moveTo(cx, cy);
-      gctx.lineTo(cx + Math.cos(needleA) * (r - 15), cy + Math.sin(needleA) * (r - 15));
-      gctx.stroke();
-      gctx.fillStyle = '#f8fafc';
-      gctx.font = 'bold 18px sans-serif';
+        gctx.strokeStyle = redline ? '#ef4444' : '#38bdf8';
+        gctx.lineWidth = 5;
+        gctx.beginPath();
+        gctx.arc(cx, cy, r, Math.PI * (redline ? 1.85 : 0.72), Math.PI * 2.28);
+        gctx.stroke();
+        for (let t = 0; t <= 8; t++) {
+          const a = Math.PI * (0.72 + (t / 8) * 1.56);
+          gctx.strokeStyle = redline && t >= 7 ? '#ef4444' : '#e2e8f0';
+          gctx.lineWidth = 3;
+          gctx.beginPath();
+          gctx.moveTo(cx + Math.cos(a) * (r - 12), cy + Math.sin(a) * (r - 12));
+          gctx.lineTo(cx + Math.cos(a) * (r - 3), cy + Math.sin(a) * (r - 3));
+          gctx.stroke();
+        }
+        gctx.strokeStyle = '#f59e0b';
+        gctx.lineWidth = 3;
+        const needleA = Math.PI * (redline ? 1.15 : 0.85);
+        gctx.beginPath();
+        gctx.moveTo(cx, cy);
+        gctx.lineTo(cx + Math.cos(needleA) * (r - 15), cy + Math.sin(needleA) * (r - 15));
+        gctx.stroke();
+        gctx.fillStyle = '#f8fafc';
+        gctx.font = 'bold 18px sans-serif';
+        gctx.textAlign = 'center';
+        gctx.fillText(label, cx, cy + 36);
+      };
+      drawDial(105, 102, 62, 'RPM', true);
+      drawDial(407, 102, 62, 'KM/H', false);
+      gctx.fillStyle = '#e2e8f0';
+      gctx.font = 'bold 28px monospace';
       gctx.textAlign = 'center';
-      gctx.fillText(label, cx, cy + 36);
-    };
-    drawDial(105, 102, 62, 'RPM', true);
-    drawDial(407, 102, 62, 'KM/H', false);
-    gctx.fillStyle = '#e2e8f0';
-    gctx.font = 'bold 28px monospace';
-    gctx.textAlign = 'center';
-    gctx.fillText('P · 0', 256, 98);
-    gctx.fillStyle = accentColorHex;
-    gctx.font = 'bold 15px sans-serif';
-    gctx.fillText(arch.brand.toUpperCase(), 256, 128);
-    const gaugeTex = new THREE.CanvasTexture(gaugeCanvas);
-    gaugeTex.colorSpace = THREE.SRGBColorSpace;
+      gctx.fillText('P · 0', 256, 98);
+      gctx.fillStyle = accentColorHex;
+      gctx.font = 'bold 15px sans-serif';
+      gctx.fillText(arch.brand.toUpperCase(), 256, 128);
+      const gTex = new THREE.CanvasTexture(gaugeCanvas);
+      gTex.colorSpace = THREE.SRGBColorSpace;
 
-    // Procedural brand emblem badge for center of steering wheel
-    const badgeCanvas = document.createElement('canvas');
-    badgeCanvas.width = 128;
-    badgeCanvas.height = 128;
-    const bctx = badgeCanvas.getContext('2d')!;
-    bctx.fillStyle = '#0f172a';
-    bctx.beginPath();
-    bctx.arc(64, 64, 60, 0, Math.PI * 2);
-    bctx.fill();
-    bctx.strokeStyle = '#cbd5e1';
-    bctx.lineWidth = 7;
-    bctx.stroke();
-    bctx.strokeStyle = accentColorHex;
-    bctx.lineWidth = 4;
-    bctx.beginPath();
-    bctx.arc(64, 64, 46, 0, Math.PI * 2);
-    bctx.stroke();
-    bctx.fillStyle = '#f8fafc';
-    bctx.font = 'bold 52px sans-serif';
-    bctx.textAlign = 'center';
-    bctx.textBaseline = 'middle';
-    bctx.fillText(arch.brand.trim().slice(0, 1).toUpperCase(), 64, 67);
-    const badgeTex = new THREE.CanvasTexture(badgeCanvas);
-    badgeTex.colorSpace = THREE.SRGBColorSpace;
+      const badgeCanvas = document.createElement('canvas');
+      badgeCanvas.width = 128;
+      badgeCanvas.height = 128;
+      const bctx = badgeCanvas.getContext('2d')!;
+      bctx.fillStyle = '#0f172a';
+      bctx.beginPath();
+      bctx.arc(64, 64, 60, 0, Math.PI * 2);
+      bctx.fill();
+      bctx.strokeStyle = '#cbd5e1';
+      bctx.lineWidth = 7;
+      bctx.stroke();
+      bctx.strokeStyle = accentColorHex;
+      bctx.lineWidth = 4;
+      bctx.beginPath();
+      bctx.arc(64, 64, 46, 0, Math.PI * 2);
+      bctx.stroke();
+      bctx.fillStyle = '#f8fafc';
+      bctx.font = 'bold 52px sans-serif';
+      bctx.textAlign = 'center';
+      bctx.textBaseline = 'middle';
+      bctx.fillText(arch.brand.trim().slice(0, 1).toUpperCase(), 64, 67);
+      const bTex = new THREE.CanvasTexture(badgeCanvas);
+      bTex.colorSpace = THREE.SRGBColorSpace;
 
-    // Procedural center infotainment screen canvas
-    const screenCanvas = document.createElement('canvas');
-    screenCanvas.width = 256;
-    screenCanvas.height = 160;
-    const sctx = screenCanvas.getContext('2d')!;
-    sctx.fillStyle = '#0c1320';
-    sctx.fillRect(0, 0, 256, 160);
-    sctx.strokeStyle = '#1e3a5f';
-    sctx.lineWidth = 2;
-    for (let x = 24; x < 256; x += 28) {
+      const screenCanvas = document.createElement('canvas');
+      screenCanvas.width = 256;
+      screenCanvas.height = 160;
+      const sctx = screenCanvas.getContext('2d')!;
+      sctx.fillStyle = '#0c1320';
+      sctx.fillRect(0, 0, 256, 160);
+      sctx.strokeStyle = '#1e3a5f';
+      sctx.lineWidth = 2;
+      for (let x = 24; x < 256; x += 28) {
+        sctx.beginPath();
+        sctx.moveTo(x, 0);
+        sctx.lineTo(x, 120);
+        sctx.stroke();
+      }
+      sctx.strokeStyle = accentColorHex;
+      sctx.lineWidth = 4;
       sctx.beginPath();
-      sctx.moveTo(x, 0);
-      sctx.lineTo(x, 120);
+      sctx.moveTo(20, 100);
+      sctx.quadraticCurveTo(95, 25, 165, 72);
+      sctx.lineTo(230, 32);
       sctx.stroke();
+      sctx.fillStyle = '#111a2b';
+      sctx.fillRect(0, 122, 256, 38);
+      sctx.fillStyle = '#e2e8f0';
+      sctx.font = 'bold 16px sans-serif';
+      sctx.textAlign = 'center';
+      sctx.fillText(`${arch.brand} · ${arch.model}`, 128, 146);
+      const sTex = new THREE.CanvasTexture(screenCanvas);
+      sTex.colorSpace = THREE.SRGBColorSpace;
+
+      cachedInterior = { gaugeTex: gTex, badgeTex: bTex, screenTex: sTex };
+      this.interiorTexCache.set(arch.id, cachedInterior);
     }
-    sctx.strokeStyle = accentColorHex;
-    sctx.lineWidth = 4;
-    sctx.beginPath();
-    sctx.moveTo(20, 100);
-    sctx.quadraticCurveTo(95, 25, 165, 72);
-    sctx.lineTo(230, 32);
-    sctx.stroke();
-    sctx.fillStyle = '#111a2b';
-    sctx.fillRect(0, 122, 256, 38);
-    sctx.fillStyle = '#e2e8f0';
-    sctx.font = 'bold 16px sans-serif';
-    sctx.textAlign = 'center';
-    sctx.fillText(`${arch.brand} · ${arch.model}`, 128, 146);
-    const screenTex = new THREE.CanvasTexture(screenCanvas);
-    screenTex.colorSpace = THREE.SRGBColorSpace;
+    const { gaugeTex, badgeTex, screenTex } = cachedInterior;
 
     // Exterior lower side sills & rear quarter filler walls framing the hollowed cabin tub seamlessly
     const hlCabin = arch.length / 2;
@@ -593,15 +672,30 @@ export class VehicleFactory {
 
     // Side rocker sills + rear quarter wall behind doors so exterior stays 100% solid
     [-1, 1].forEach((side) => {
-      const sillX = side * (hullDepth / 2 - 0.03);
-      const sill = new THREE.Mesh(new THREE.BoxGeometry(0.12, sillH, cabSpan + 0.08), bodyMeshMat);
+      const sillX = side * (arch.width / 2 - 0.055);
+      const sill = new THREE.Mesh(new THREE.BoxGeometry(0.11, sillH, cabSpan + 0.1), bodyMeshMat);
       sill.position.set(sillX, baseOffsetY + botYC + sillH * 0.5, cabMidZ);
       cabinInterior.add(sill);
       if (qtrLen > 0.06) {
-        const qtrH = Math.max(0.24, beltY - (baseOffsetY + botYC));
-        const qtrWall = new THREE.Mesh(new THREE.BoxGeometry(0.11, qtrH, qtrLen + 0.06), bodyMeshMat);
+        const qtrH = Math.max(0.26, beltY - (baseOffsetY + botYC));
+        const qtrWall = new THREE.Mesh(new THREE.BoxGeometry(0.085, qtrH, qtrLen + 0.08), bodyMeshMat);
         qtrWall.position.set(sillX, baseOffsetY + botYC + qtrH * 0.5, cabRearZ + qtrLen * 0.5);
         cabinInterior.add(qtrWall);
+      }
+      // Subtle rear quarter window glass connecting B-pillar to C-pillar
+      if (arch.type !== 'truck' && bPillarZ - rgBotZ > 0.18) {
+        const qWinTopFront = Math.min(bPillarZ - 0.03, wsTopZ);
+        const qWinShape = new THREE.Shape();
+        qWinShape.moveTo(rgBotZ + 0.04, beltY + 0.01);
+        qWinShape.lineTo(bPillarZ - 0.03, beltY + 0.01);
+        qWinShape.lineTo(qWinTopFront, roofY - 0.06);
+        qWinShape.lineTo(rgTopZ + 0.03, roofY - 0.06);
+        qWinShape.closePath();
+        const qWinGeo = new THREE.ShapeGeometry(qWinShape);
+        qWinGeo.rotateY(-Math.PI / 2);
+        const qWinMesh = new THREE.Mesh(qWinGeo, glassMat);
+        qWinMesh.position.x = side * (cabinW * 0.472);
+        cabinInterior.add(qWinMesh);
       }
     });
 
@@ -812,30 +906,57 @@ export class VehicleFactory {
     );
     group.add(cabinInterior);
 
-    // 4. Interactive Pivoting Left & Right Doors (with window glass & mirrors!)
+    // 4. Interactive Pivoting Left & Right Doors (flush sill-to-beltline panel + sloped full-height window glass & mirrors!)
     const leftDoorMat = bodyPaintMat.clone();
     const makeDoor = (side: -1 | 1) => {
       const pivot = new THREE.Group();
-      const hingeX = side * (arch.width / 2 - 0.02);
+      const hingeX = side * (arch.width / 2 - 0.025);
       const hingeZ = wsBotZ - 0.1;
       const doorLen = 1.05;
-      pivot.position.set(hingeX, beltY - 0.24, hingeZ);
+      const doorBottomY = baseOffsetY + botYC + 0.02;
+      const doorPanelH = Math.max(0.42, beltY + 0.01 - doorBottomY);
+      const doorCenterY = doorBottomY + doorPanelH * 0.5;
+      const winH = Math.max(0.26, roofY - beltY - 0.05);
+      const aSlantBack = Math.min(doorLen * 0.52, Math.max(0.12, wsBotZ - wsTopZ - 0.06));
+      pivot.position.set(hingeX, doorCenterY, hingeZ);
 
       const dMat = side === -1 ? leftDoorMat : bodyPaintMat;
-      const panel = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.42, doorLen), dMat);
+      const panel = new THREE.Mesh(new THREE.BoxGeometry(0.065, doorPanelH, doorLen), dMat);
       panel.position.set(0, 0, -doorLen / 2);
+      panel.castShadow = true;
+      panel.receiveShadow = true;
       pivot.add(panel);
 
-      const win = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.28, doorLen * 0.85), glassMat);
-      win.position.set(-side * 0.03, 0.34, -doorLen / 2);
+      // Subtle painted upper beltline trim molding
+      const beltTrim = new THREE.Mesh(new THREE.BoxGeometry(0.072, 0.028, doorLen + 0.01), darkTrimMat);
+      beltTrim.position.set(side * 0.002, doorPanelH * 0.5 - 0.01, -doorLen / 2);
+      pivot.add(beltTrim);
+
+      // Trapezoidal door window glass reaching cleanly from beltline up to the roof & matching A-pillar slope
+      const winShape = new THREE.Shape();
+      winShape.moveTo(-doorLen + 0.04, 0);
+      winShape.lineTo(-0.04, 0);
+      winShape.lineTo(-aSlantBack, winH);
+      winShape.lineTo(-doorLen + 0.04, winH);
+      winShape.closePath();
+      const winGeo = new THREE.ShapeGeometry(winShape);
+      winGeo.rotateY(-Math.PI / 2);
+      const win = new THREE.Mesh(winGeo, glassMat);
+      win.position.set(-side * 0.032, doorPanelH * 0.5, 0);
       pivot.add(win);
 
+      // Thin upper window frame bar connecting top of window to B-pillar
+      const topFrameLen = Math.max(0.24, doorLen - aSlantBack - 0.02);
+      const topFrame = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.032, topFrameLen), darkTrimMat);
+      topFrame.position.set(-side * 0.028, doorPanelH * 0.5 + winH - 0.01, -aSlantBack - topFrameLen * 0.5);
+      pivot.add(topFrame);
+
       const handle = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.035, 0.14), chromeMat);
-      handle.position.set(side * 0.035, 0.1, -doorLen * 0.82);
+      handle.position.set(side * 0.038, doorPanelH * 0.5 - 0.11, -doorLen * 0.82);
       pivot.add(handle);
 
       const mirror = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.09, 0.12), dMat);
-      mirror.position.set(side * 0.1, 0.26, -0.18);
+      mirror.position.set(side * 0.1, doorPanelH * 0.5 + 0.04, -0.18);
       pivot.add(mirror);
 
       if (side === -1) {
@@ -846,10 +967,10 @@ export class VehicleFactory {
           'Проём водительской двери',
           undefined,
           0.14,
-          0.46,
+          doorPanelH + 0.04,
           doorLen,
           hingeX,
-          beltY - 0.24,
+          doorCenterY,
           hingeZ - doorLen / 2
         );
       } else {
@@ -1129,6 +1250,7 @@ export class VehicleFactory {
 
     // License plates
     const plateTex = createLicensePlateTexture(vehicle.plate);
+    ownedTextures.push(plateTex);
     const plateMat = new THREE.MeshStandardMaterial({ map: plateTex, roughness: 0.42 });
     const fPlate = new THREE.Mesh(new THREE.PlaneGeometry(0.50, 0.12), plateMat);
     fPlate.position.set(0, arch.rideHeight + 0.15, arch.length / 2 + 0.105);
@@ -1801,6 +1923,7 @@ export class VehicleFactory {
       steeringWheelPivot,
       cockpitEyeLocal,
       arch,
+      ownedTextures,
     };
   }
 }

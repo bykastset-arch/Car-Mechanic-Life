@@ -1079,7 +1079,7 @@ export function ManualRepairModal({ snap, engine }: ManualRepairModalProps) {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/72 backdrop-blur-sm p-4 pointer-events-auto"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/82 p-4 pointer-events-auto"
       onPointerUp={() => {
         stopBoltHold();
         onWorkbenchPointerUp();

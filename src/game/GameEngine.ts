@@ -47,6 +47,17 @@ import { VehicleFactory, VehicleVisualHandle } from './VehicleFactory';
 const _vec3 = new THREE.Vector3();
 const _sunColor = new THREE.Color();
 const _skyColor = new THREE.Color();
+const _topNight = new THREE.Color(0x070d1a);
+const _topDay = new THREE.Color();
+const _topSunset = new THREE.Color(0x312e6e);
+const _horNight = new THREE.Color(0x162238);
+const _horDay = new THREE.Color();
+const _horSunset = new THREE.Color(0xf59e56);
+const _targetTop = new THREE.Color();
+const _targetHor = new THREE.Color();
+const _cloudDay = new THREE.Color();
+const _cloudSet = new THREE.Color(0xfed7aa);
+const _cloudNight = new THREE.Color(0x1e293b);
 
 export class GameEngine {
   private container: HTMLElement;
@@ -260,6 +271,10 @@ export class GameEngine {
     this.renderer.domElement.addEventListener('webglcontextlost', (e) => {
       e.preventDefault();
       this.showToast('Контекст WebGL временно потерян — восстановление...', 'warn');
+    });
+    this.renderer.domElement.addEventListener('webglcontextrestored', () => {
+      this.showToast('Графика восстановлена!', 'success');
+      this.onResizeBound();
     });
     this.container.appendChild(this.renderer.domElement);
   }
@@ -2062,6 +2077,44 @@ export class GameEngine {
     this.emitSnapshot();
   }
 
+  public playCutsceneSfx(kind: 'crash' | 'skid' | 'steam' | 'spark' | 'thud' | 'pop') {
+    this.audio.playCutsceneSfx(kind);
+  }
+
+  public recordClientTalk(
+    orderId: string,
+    opts: { revealClue?: boolean; boostPatience?: number; tipBonus?: number }
+  ): { revealedFaultLabel?: string } {
+    const ord = this.orders.find((o) => o.id === orderId);
+    if (!ord) return {};
+    this.audio.unlock();
+    this.audio.playClick();
+    ord.talkedToClient = true;
+    if (opts.boostPatience) {
+      ord.patience = Math.min(100, (ord.patience || 80) + opts.boostPatience);
+    }
+    if (opts.tipBonus) {
+      ord.dialogueTipBonus = Math.max(ord.dialogueTipBonus || 0, opts.tipBonus);
+    }
+    let revealedFaultLabel: string | undefined;
+    if (opts.revealClue) {
+      ord.clientClueRevealed = true;
+      const hiddenKey = (Object.keys(ord.vehicle.subsystems) as SubsystemKey[]).find(
+        (k) => ord.vehicle.subsystems[k].isHidden && ord.vehicle.subsystems[k].targetFault && !ord.vehicle.subsystems[k].diagnosed
+      );
+      if (hiddenKey) {
+        ord.vehicle.subsystems[hiddenKey].diagnosed = true;
+        ord.vehicle.subsystems[hiddenKey].isHidden = false;
+        revealedFaultLabel = ord.vehicle.subsystems[hiddenKey].label;
+        this.audio.playScanBeep();
+        this.showToast(`Клиент подсказал неисправность: «${revealedFaultLabel}»!`, 'success');
+      }
+    }
+    this.saveGame(false);
+    this.emitSnapshot();
+    return { revealedFaultLabel };
+  }
+
   public testVehicleEngine(vehicleId: string) {
     const ord = this.orders.find((o) => o.vehicle.id === vehicleId);
     if (!ord) return;
@@ -2070,6 +2123,7 @@ export class GameEngine {
     this.audio.playEngineStart();
     this.showToast('Двигатель запущен и работает стабильно!', 'success');
     window.setTimeout(() => {
+      if (this.disposed) return;
       ord.vehicle.engineRunning = false;
       this.emitSnapshot();
     }, 2400);
@@ -2261,7 +2315,8 @@ export class GameEngine {
     const pneumBonus = this.upgrades.includes('upgrade_pneumatic') ? 1.15 : 1.0;
     const garageBonus = 1 + this.getActiveGarage().incomeBonusPct / 100;
     const testedBonus = ord.vehicle.tested ? 1.08 : 1.0;
-    const earned = Math.round(ord.laborPay * pneumBonus * garageBonus * testedBonus);
+    const dialogueBonus = ord.dialogueTipBonus || 0;
+    const earned = Math.round(ord.laborPay * pneumBonus * garageBonus * testedBonus) + dialogueBonus;
 
     const ratingBoost = this.upgrades.includes('upgrade_led_lighting') ? 0.2 : 0;
     const finalRating = Math.min(5, Number((4.3 + Math.random() * 0.6 + ratingBoost).toFixed(1)));
@@ -2284,10 +2339,11 @@ export class GameEngine {
     ord.finalRating = finalRating;
     this.completedHistory.unshift(ord);
 
-    // Free lift & remove vehicle mesh
+    // Free lift, remove vehicle mesh & dispose GPU buffers
     const handle = this.vehicleHandles.get(ord.vehicle.id);
     if (handle) {
       handle.group.parent?.remove(handle.group);
+      this.vehicleFactory.disposeVehicle(handle);
       this.vehicleHandles.delete(ord.vehicle.id);
     }
     if (ord.vehicle.liftIndex !== null && this.garage.lifts[ord.vehicle.liftIndex]) {
@@ -3111,6 +3167,14 @@ export class GameEngine {
     this.keys.delete(e.code);
   }
 
+  public setVirtualKey(code: string, pressed: boolean) {
+    if (pressed) {
+      this.keys.add(code);
+    } else {
+      this.keys.delete(code);
+    }
+  }
+
   private handlePointerDown(e: PointerEvent) {
     this.audio.unlock();
     this.isDragging = true;
@@ -3501,12 +3565,15 @@ export class GameEngine {
     const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
     gl.flush();
     const poll = () => {
-      if (this.disposed) return;
+      if (this.disposed) {
+        if (sync) gl.deleteSync(sync);
+        return;
+      }
       const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
       if (state === gl.UNSIGNALED) {
         this.frameId = window.setTimeout(poll, 5);
       } else {
-        gl.deleteSync(sync);
+        if (sync) gl.deleteSync(sync);
         this.frameId = window.setTimeout(cb, 80);
       }
     };
@@ -4046,9 +4113,9 @@ export class GameEngine {
       }
     }
 
-    // Emit React HUD snapshot at ~8 Hz
+    // Emit React HUD snapshot at ~5.5 Hz (player actions emit immediately)
     this.snapshotAccum += dt;
-    if (this.snapshotAccum > 0.12) {
+    if (this.snapshotAccum > 0.18) {
       this.snapshotAccum = 0;
       this.emitSnapshot();
     }
@@ -4292,21 +4359,16 @@ export class GameEngine {
     this.scene.environmentIntensity = (0.52 + dayFactor * 0.72) * (this.weather === 'rain' ? 0.82 : 1.0);
     this.renderer.toneMappingExposure = 0.96 + dayFactor * 0.18;
 
-    // Rich Sky Gradient colors (Midnight Navy -> Dawn Peach -> Vibrant Azure -> Amber Sunset)
-    const topNight = new THREE.Color(0x070d1a);
-    const topDay = new THREE.Color(this.weather === 'rain' ? 0x3b4654 : this.weather === 'overcast' ? 0x627386 : 0x1d5ec4);
-    const topSunset = new THREE.Color(0x312e6e);
+    // Rich Sky Gradient colors (zero per-frame Color allocations)
+    _topDay.setHex(this.weather === 'rain' ? 0x3b4654 : this.weather === 'overcast' ? 0x627386 : 0x1d5ec4);
+    _horDay.setHex(this.weather === 'rain' ? 0x5c6773 : this.weather === 'overcast' ? 0x8d9bab : 0xc6e0fa);
 
-    const horNight = new THREE.Color(0x162238);
-    const horDay = new THREE.Color(this.weather === 'rain' ? 0x5c6773 : this.weather === 'overcast' ? 0x8d9bab : 0xc6e0fa);
-    const horSunset = new THREE.Color(0xf59e56);
-
-    const targetTop = topNight.clone().lerp(topDay, dayFactor).lerp(topSunset, sunsetFactor * (this.weather === 'clear' ? 0.52 : 0.2));
-    const targetHor = horNight.clone().lerp(horDay, dayFactor).lerp(horSunset, sunsetFactor * (this.weather === 'clear' ? 0.72 : 0.28));
+    _targetTop.copy(_topNight).lerp(_topDay, dayFactor).lerp(_topSunset, sunsetFactor * (this.weather === 'clear' ? 0.52 : 0.2));
+    _targetHor.copy(_horNight).lerp(_horDay, dayFactor).lerp(_horSunset, sunsetFactor * (this.weather === 'clear' ? 0.72 : 0.28));
 
     if (this.skyUniforms) {
-      this.skyUniforms.uTop.value.lerp(targetTop, 0.08);
-      this.skyUniforms.uHorizon.value.lerp(targetHor, 0.08);
+      this.skyUniforms.uTop.value.lerp(_targetTop, 0.08);
+      this.skyUniforms.uHorizon.value.lerp(_targetHor, 0.08);
       this.skyUniforms.uGlowColor.value.setHex(sunsetFactor > 0.35 ? 0xffae5e : 0xffe8b5);
       this.skyUniforms.uGlowStrength.value = (0.32 + sunsetFactor * 0.55) * dayFactor * rainDim;
     }
@@ -4319,7 +4381,7 @@ export class GameEngine {
       _sunColor.setHex(0xfff0cc);
     }
     this.sunLight.color.lerp(_sunColor, 0.08);
-    (this.scene.background as THREE.Color).lerp(targetHor, 0.08);
+    (this.scene.background as THREE.Color).lerp(_targetHor, 0.08);
     (this.scene.fog as THREE.FogExp2).color.copy(this.scene.background as THREE.Color);
     (this.scene.fog as THREE.FogExp2).density =
       this.weather === 'rain' ? 0.011 : this.weather === 'overcast' ? 0.0072 : 0.0036;
@@ -4336,10 +4398,8 @@ export class GameEngine {
         c.position.x += (0.55 + (idx % 3) * 0.22) * 0.016;
         if (c.position.x > 210) c.position.x = -210;
       });
-      const cloudDay = new THREE.Color(this.weather === 'rain' ? 0x64748b : 0xf8fafc);
-      const cloudSet = new THREE.Color(0xfed7aa);
-      const cloudNight = new THREE.Color(0x1e293b);
-      this.cloudMat.color.copy(cloudNight).lerp(cloudDay, dayFactor).lerp(cloudSet, sunsetFactor * 0.65);
+      _cloudDay.setHex(this.weather === 'rain' ? 0x64748b : 0xf8fafc);
+      this.cloudMat.color.copy(_cloudNight).lerp(_cloudDay, dayFactor).lerp(_cloudSet, sunsetFactor * 0.65);
       this.cloudMat.opacity = this.weather === 'rain' ? 0.85 : 0.42 + dayFactor * 0.34;
     }
   }
@@ -4717,6 +4777,9 @@ export class GameEngine {
     window.removeEventListener('pointermove', this.onPointerMoveBound);
     window.removeEventListener('pointerup', this.onPointerUpBound);
     dom.removeEventListener('wheel', this.onWheelBound);
+    this.vehicleHandles.forEach((h) => this.vehicleFactory.disposeVehicle(h));
+    this.vehicleHandles.clear();
+    this.vehicleFactory.dispose();
     this.employeeActors.forEach((actor) => actor.dispose());
     this.employeeActors.clear();
     this.courier?.dispose();

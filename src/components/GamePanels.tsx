@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Award,
@@ -8,6 +8,7 @@ import {
   Cpu,
   Eye,
   Lock,
+  MessageSquare,
   RotateCcw,
   Save,
   ShoppingCart,
@@ -41,9 +42,10 @@ interface GamePanelsProps {
   onClose: () => void;
   onNavigate: (p: ActivePanel) => void;
   onNewGame: () => void;
+  onTalkToClient: (orderId: string) => void;
 }
 
-export function GamePanels({ panel, snap, engine, onClose, onNavigate, onNewGame }: GamePanelsProps) {
+export function GamePanels({ panel, snap, engine, onClose, onNavigate, onNewGame, onTalkToClient }: GamePanelsProps) {
   const [shopCat, setShopCat] = useState<'all' | PartCategory>('all');
   const [instantPickup, setInstantPickup] = useState(false);
   const [invCat, setInvCat] = useState<'all' | 'tool' | 'part' | 'consumable' | 'equipment'>('all');
@@ -51,6 +53,12 @@ export function GamePanels({ panel, snap, engine, onClose, onNavigate, onNewGame
     snap.inspectingVehicleId || snap.orders.find((o) => o.vehicle.liftIndex !== null)?.vehicle.id || snap.orders[0]?.vehicle.id || ''
   );
   const [scanning, setScanning] = useState(false);
+  const scanTimerRef = useRef<number | null>(null);
+  useEffect(() => {
+    return () => {
+      if (scanTimerRef.current !== null) window.clearTimeout(scanTimerRef.current);
+    };
+  }, []);
 
   if (panel === 'none') return null;
 
@@ -70,8 +78,11 @@ export function GamePanels({ panel, snap, engine, onClose, onNavigate, onNewGame
   const discount = snap.upgrades.includes('upgrade_warehouse') ? 0.85 : 1.0;
 
   const handleRunScan = (vid: string) => {
+    if (scanning) return;
     setScanning(true);
-    window.setTimeout(() => {
+    if (scanTimerRef.current !== null) window.clearTimeout(scanTimerRef.current);
+    scanTimerRef.current = window.setTimeout(() => {
+      scanTimerRef.current = null;
       engine.runDiagnosticScan(vid);
       setScanning(false);
     }, snap.upgrades.includes('upgrade_scanner_pro') ? 450 : 950);
@@ -240,6 +251,18 @@ export function GamePanels({ panel, snap, engine, onClose, onNavigate, onNewGame
                             <Eye className="w-3.5 h-3.5" /> Смотреть
                           </button>
                         )}
+                        <button
+                          onClick={() => onTalkToClient(ord.id)}
+                          className={`py-2 px-2.5 rounded-lg border text-xs font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+                            ord.talkedToClient
+                              ? 'bg-[#1d2533] hover:bg-[#273144] border-white/15 text-slate-300'
+                              : 'bg-amber-500/18 hover:bg-amber-500/28 border-amber-400/45 text-amber-200'
+                          }`}
+                          title="Поговорить с клиентом и посмотреть сцену поломки"
+                        >
+                          <MessageSquare className="w-3.5 h-3.5" />
+                          <span>Поговорить</span>
+                        </button>
                         {ready && (
                           <button
                             onClick={() => engine.completeOrder(ord.id)}

@@ -306,6 +306,91 @@ export class AudioSystem {
     osc.stop(t + 0.22);
   }
 
+  public playCutsceneSfx(kind: 'crash' | 'skid' | 'steam' | 'spark' | 'thud' | 'pop') {
+    this.unlock();
+    if (!this.enabled || !this.ctx) return;
+    const ctx = this.ctx;
+    const t = ctx.currentTime;
+
+    const makeNoise = (dur: number, filterType: BiquadFilterType, freq: number, q: number, peak: number) => {
+      const len = Math.max(1, Math.floor(ctx.sampleRate * dur));
+      const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+      const data = buf.getChannelData(0);
+      for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      const f = ctx.createBiquadFilter();
+      f.type = filterType;
+      f.frequency.setValueAtTime(freq, t);
+      f.Q.value = q;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.001, t);
+      g.gain.linearRampToValueAtTime(this.getGain(peak), t + 0.015);
+      g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+      src.connect(f).connect(g).connect(ctx.destination);
+      src.start(t);
+      src.stop(t + dur + 0.02);
+    };
+
+    if (kind === 'crash') {
+      makeNoise(0.52, 'bandpass', 620, 0.7, 0.34);
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(140, t);
+      osc.frequency.exponentialRampToValueAtTime(38, t + 0.36);
+      g.gain.setValueAtTime(this.getGain(0.28), t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.38);
+      osc.connect(g).connect(ctx.destination);
+      osc.start(t);
+      osc.stop(t + 0.4);
+    } else if (kind === 'skid') {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'sawtooth';
+      const f = ctx.createBiquadFilter();
+      f.type = 'bandpass';
+      f.frequency.setValueAtTime(1950, t);
+      f.frequency.linearRampToValueAtTime(1320, t + 0.68);
+      f.Q.value = 6.5;
+      osc.frequency.setValueAtTime(1820, t);
+      osc.frequency.linearRampToValueAtTime(1180, t + 0.68);
+      g.gain.setValueAtTime(0.001, t);
+      g.gain.linearRampToValueAtTime(this.getGain(0.11), t + 0.04);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.72);
+      osc.connect(f).connect(g).connect(ctx.destination);
+      osc.start(t);
+      osc.stop(t + 0.74);
+    } else if (kind === 'steam') {
+      makeNoise(0.85, 'bandpass', 2400, 1.1, 0.16);
+    } else if (kind === 'spark') {
+      makeNoise(0.18, 'highpass', 3200, 0.9, 0.18);
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'square';
+      osc.frequency.setValueAtTime(880, t);
+      osc.frequency.exponentialRampToValueAtTime(180, t + 0.12);
+      g.gain.setValueAtTime(this.getGain(0.09), t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.13);
+      osc.connect(g).connect(ctx.destination);
+      osc.start(t);
+      osc.stop(t + 0.14);
+    } else if (kind === 'thud') {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(125, t);
+      osc.frequency.exponentialRampToValueAtTime(34, t + 0.22);
+      g.gain.setValueAtTime(this.getGain(0.32), t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.24);
+      osc.connect(g).connect(ctx.destination);
+      osc.start(t);
+      osc.stop(t + 0.26);
+    } else if (kind === 'pop') {
+      makeNoise(0.22, 'lowpass', 780, 0.8, 0.26);
+    }
+  }
+
   public dispose() {
     this.stopEngine();
     this.setRain(false);

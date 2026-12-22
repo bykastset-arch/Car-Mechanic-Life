@@ -23,6 +23,8 @@ export function LoadingScreen({ ready, onComplete }: LoadingScreenProps) {
     const start = performance.now();
     const minDurationMs = 1550;
     let done = false;
+    let fadeTimer = 0;
+    let completeTimer = 0;
 
     const timer = window.setInterval(() => {
       const elapsed = performance.now() - start;
@@ -37,12 +39,16 @@ export function LoadingScreen({ ready, onComplete }: LoadingScreenProps) {
         done = true;
         setProgress(100);
         window.clearInterval(timer);
-        window.setTimeout(() => setFading(true), 220);
-        window.setTimeout(() => onComplete(), 760);
+        fadeTimer = window.setTimeout(() => setFading(true), 220);
+        completeTimer = window.setTimeout(() => onComplete(), 760);
       }
     }, 45);
 
-    return () => window.clearInterval(timer);
+    return () => {
+      window.clearInterval(timer);
+      if (fadeTimer) window.clearTimeout(fadeTimer);
+      if (completeTimer) window.clearTimeout(completeTimer);
+    };
   }, [ready, onComplete]);
 
   const stageIndex = Math.min(

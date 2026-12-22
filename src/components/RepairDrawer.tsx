@@ -8,6 +8,7 @@ import {
   Droplets,
   Eye,
   HelpCircle,
+  MessageSquare,
   MousePointerClick,
   Paintbrush,
   Play,
@@ -24,6 +25,7 @@ interface RepairDrawerProps {
   engine: GameEngine;
   onOpenDiagnostic: () => void;
   onOpenShop: () => void;
+  onTalkToClient: (orderId: string) => void;
 }
 
 const WHEEL_NAMES: Record<WheelCorner, string> = {
@@ -55,7 +57,7 @@ const DOOR_STAGE_ACTIONS: Record<string, { label: string; stepNum: number; tapHi
   verified: { label: 'Дверь заменена и проверена', stepNum: 4, tapHint: 'Готово' },
 };
 
-export function RepairDrawer({ snap, engine, onOpenDiagnostic, onOpenShop }: RepairDrawerProps) {
+export function RepairDrawer({ snap, engine, onOpenDiagnostic, onOpenShop, onTalkToClient }: RepairDrawerProps) {
   const order = snap.orders.find((o) => o.vehicle.id === snap.inspectingVehicleId);
   if (!order) return null;
 
@@ -156,6 +158,18 @@ export function RepairDrawer({ snap, engine, onOpenDiagnostic, onOpenShop }: Rep
             />
           </div>
         </div>
+
+        <button
+          onClick={() => onTalkToClient(order.id)}
+          className={`mt-2.5 w-full flex items-center justify-center gap-2 py-2 px-3 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+            order.talkedToClient
+              ? 'bg-[#1a2230] hover:bg-[#232e42] border-white/15 text-slate-200'
+              : 'bg-amber-500/18 hover:bg-amber-500/28 border-amber-400/50 text-amber-200'
+          }`}
+        >
+          <MessageSquare className="w-3.5 h-3.5" />
+          <span>{order.talkedToClient ? `Разговор с ${order.customerName.split(' ')[0]} (повторить сцену)` : `Поговорить с клиентом (${order.customerName.split(' ')[0]})`}</span>
+        </button>
       </div>
 
       {/* Scrollable interactive repair workflow */}

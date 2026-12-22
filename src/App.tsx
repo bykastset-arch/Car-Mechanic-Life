@@ -22,12 +22,14 @@ import {
   Wrench,
 } from 'lucide-react';
 import { CharacterPortrait } from './components/CharacterPortrait';
+import { ClientDialogueModal } from './components/ClientDialogueModal';
 import { GamePanels } from './components/GamePanels';
 import { LoadingScreen } from './components/LoadingScreen';
 import { MainMenu } from './components/MainMenu';
 import { ManualRepairModal } from './components/ManualRepairModal';
 import { Minimap } from './components/Minimap';
 import { RepairDrawer } from './components/RepairDrawer';
+import { TouchControls } from './components/TouchControls';
 import { TutorialOverlay } from './components/TutorialOverlay';
 import { GameEngine } from './game/GameEngine';
 import { SaveSystem } from './game/SaveSystem';
@@ -38,10 +40,14 @@ export default function App() {
   const engineRef = useRef<GameEngine | null>(null);
   const [snap, setSnap] = useState<GameUISnapshot | null>(null);
   const [panel, setPanel] = useState<ActivePanel>('none');
+  const [dialogueOrderId, setDialogueOrderId] = useState<string | null>(null);
   const [dockCollapsed, setDockCollapsed] = useState(false);
   const [hasSave, setHasSave] = useState(() => SaveSystem.hasSave());
   const [showLoading, setShowLoading] = useState(true);
   const handleLoadingComplete = useCallback(() => setShowLoading(false), []);
+  const handleVirtualKey = useCallback((code: string, pressed: boolean) => {
+    engineRef.current?.setVirtualKey(code, pressed);
+  }, []);
 
   useEffect(() => {
     const el = mountRef.current;
@@ -184,12 +190,12 @@ export default function App() {
 
             {/* Compact Live AI Mechanic Tracker */}
             {!snap.testDriving && snap.settings.showStaffTracker && snap.employeeStatuses.length > 0 && panel === 'none' && (
-              <div className="flex flex-col gap-1.5 pointer-events-auto max-w-[260px]">
+              <div className="flex flex-col gap-1.5 pointer-events-auto max-w-[260px] max-h-[calc(100vh-235px)] overflow-y-auto cml-scroll pr-0.5">
                 {snap.employeeStatuses.map((st) => (
                   <button
                     key={st.id}
                     onClick={() => engine.focusOnEmployee(st.id)}
-                    className="text-left px-3 py-2 rounded-lg bg-[#0e1218]/88 border border-white/12 hover:border-sky-400/50 cursor-pointer space-y-1"
+                    className="text-left px-3 py-1.5 rounded-lg bg-[#0e1218]/90 border border-white/12 hover:border-sky-400/50 cursor-pointer space-y-1 shrink-0"
                     title="Нажмите, чтобы посмотреть работу механика в 3D"
                   >
                     <div className="flex items-center justify-between gap-2 text-[11px]">
@@ -400,6 +406,7 @@ export default function App() {
               engine={engine}
               onOpenDiagnostic={() => setPanel('diagnostic')}
               onOpenShop={() => setPanel('shop')}
+              onTalkToClient={(orderId) => setDialogueOrderId(orderId)}
             />
           )}
 
@@ -408,9 +415,37 @@ export default function App() {
             <ManualRepairModal snap={snap} engine={engine} />
           )}
 
+          {/* Client Dialogue & Breakdown Flashback Cutscene */}
+          {dialogueOrderId && !snap.testDriving && (() => {
+            const ord = snap.orders.find((o) => o.id === dialogueOrderId);
+            if (!ord) return null;
+            return (
+              <ClientDialogueModal
+                order={ord}
+                engine={engine}
+                shopOpen={snap.shopOpen}
+                onClose={() => setDialogueOrderId(null)}
+                onInspectOrder={(oid) => {
+                  const target = snap.orders.find((o) => o.id === oid);
+                  if (target) {
+                    engine.bringOrderToLift(oid, target.vehicle.liftIndex ?? 0);
+                  }
+                }}
+              />
+            );
+          })()}
+
           {/* First-Time Onboarding Tutorial */}
           {panel === 'none' && !snap.manualRepairTarget && (
             <TutorialOverlay snap={snap} engine={engine} />
+          )}
+
+          {/* Touch-only On-Screen Controls for Android APK */}
+          {panel === 'none' && !dialogueOrderId && !snap.manualRepairTarget && (
+            <TouchControls
+              onVirtualKey={handleVirtualKey}
+              showSprint={!snap.testDriving}
+            />
           )}
 
           {/* Collapsible Bottom Control Dock */}
@@ -495,6 +530,10 @@ export default function App() {
             onClose={() => setPanel('none')}
             onNavigate={(p) => setPanel(p)}
             onNewGame={handleNewGame}
+            onTalkToClient={(orderId) => {
+              setPanel('none');
+              setDialogueOrderId(orderId);
+            }}
           />
         </>
       )}

@@ -87,6 +87,7 @@ export class GarageWorld {
     headSprites: THREE.Sprite[];
     tailSprites: THREE.Sprite[];
     occupants: SeatedPersonHandle[];
+    handle?: VehicleVisualHandle;
   }[] = [];
   private signalState: TrafficSignalState = 'car_green';
   private signalTimer = 0;
@@ -3365,8 +3366,11 @@ export class GarageWorld {
   }
 
   public buildTrafficWithFactory(vf: VehicleFactory) {
-    // Clear any prior traffic cars
-    this.trafficCars.forEach((tc) => this.group.remove(tc.mesh));
+    // Clear & dispose any prior traffic cars cleanly
+    this.trafficCars.forEach((tc) => {
+      this.group.remove(tc.mesh);
+      if (tc.handle) vf.disposeVehicle(tc.handle);
+    });
     this.trafficCars = [];
 
     const specs: { archId: string; color: string; dir: 1 | -1; startX: number; speed: number }[] = [
@@ -3478,11 +3482,11 @@ export class GarageWorld {
       const beltY = baseOffsetY + (arch.type === 'suv' || arch.type === 'truck' ? 0.76 : 0.64);
       const roofY = arch.rideHeight + arch.height * 0.78;
       const roofZ = arch.type === 'truck' ? arch.length * 0.06 : arch.type === 'suv' ? -0.35 : -0.22;
-      // Place pelvis slightly higher on tall trucks/SUVs so chest & head fill the windows like a real adult
-      const cushionTopY = beltY - (arch.type === 'suv' || arch.type === 'truck' ? 0.06 : arch.type === 'sports' ? 0.2 : 0.12);
-      const availHeadroom = roofY - 0.05 - cushionTopY;
+      // Match exact seat cushion top height in VehicleFactory (beltY - 0.24 + 0.06 = beltY - 0.18)
+      const cushionTopY = beltY - 0.18;
+      const availHeadroom = roofY - 0.08 - cushionTopY;
       // Person head top sits at ~0.68m above seat cushion at scale=1
-      const fitScale = Math.min(1.12, Math.max(0.62, (availHeadroom - 0.06) / 0.68));
+      const fitScale = Math.min(0.95, Math.max(0.58, (availHeadroom - 0.05) / 0.68));
       const seatZ = roofZ + 0.05;
 
       const driverPalettes = [
@@ -3564,6 +3568,7 @@ export class GarageWorld {
         headSprites,
         tailSprites,
         occupants,
+        handle,
       });
     });
   }

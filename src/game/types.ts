@@ -213,6 +213,9 @@ export interface CustomerOrder {
   assignedEmployeeId: string | null;
   assignedProgress: number; // 0..100
   employeePartsPurchased?: boolean;
+  talkedToClient?: boolean;
+  clientClueRevealed?: boolean;
+  dialogueTipBonus?: number;
   createdDay: number;
   completedDay?: number;
   earnedTotal?: number;

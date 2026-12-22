@@ -130,7 +130,7 @@ export function createSeatedPerson(opts: SeatedPersonOptions): SeatedPersonHandl
     armPivot.position.set(side * shoulderSpan, 0.36, 0.01);
     if (isDriver) {
       // Lowered naturally onto steering wheel rim inside cabin (never sticking through glass!)
-      armPivot.rotation.set(-0.72, -side * 0.12, side * 0.06);
+      armPivot.rotation.set(-0.56, -side * 0.18, side * 0.08);
     } else {
       // Relaxed comfortably down toward lap / armrest
       armPivot.rotation.set(-0.22, -side * 0.06, side * 0.1);
@@ -143,7 +143,7 @@ export function createSeatedPerson(opts: SeatedPersonOptions): SeatedPersonHandl
 
     const forePivot = new THREE.Group();
     forePivot.position.set(0, -0.24, 0);
-    forePivot.rotation.x = isDriver ? -0.45 : -0.92;
+    forePivot.rotation.x = isDriver ? -0.82 : -0.92;
     armPivot.add(forePivot);
 
     const foreArm = new THREE.Mesh(new THREE.CylinderGeometry(armR * 0.88, armR * 0.78, 0.22, 8), jacketMat);
@@ -344,21 +344,21 @@ export function animateSeatedPerson(p: SeatedPersonHandle, t: number) {
 
   if (p.isDriver) {
     // Alternating steering wheel corrections
-    const steer = Math.sin(t * 1.45 + ph) * 0.11;
-    p.leftArmPivot.rotation.x = -0.72 + steer;
-    p.rightArmPivot.rotation.x = -0.72 - steer;
-    p.leftForePivot.rotation.x = -0.45 - steer * 0.4;
-    p.rightForePivot.rotation.x = -0.45 + steer * 0.4;
+    const steer = Math.sin(t * 1.45 + ph) * 0.09;
+    p.leftArmPivot.rotation.x = -0.56 + steer;
+    p.rightArmPivot.rotation.x = -0.56 - steer;
+    p.leftForePivot.rotation.x = -0.82 - steer * 0.35;
+    p.rightForePivot.rotation.x = -0.82 + steer * 0.35;
 
     // Periodic right-hand gear shift dip
     const shiftCycle = (t * 0.19 + ph) % 1;
     if (shiftCycle > 0.78 && shiftCycle < 0.94) {
       const k = Math.sin(((shiftCycle - 0.78) / 0.16) * Math.PI);
-      p.rightArmPivot.rotation.x = -0.72 + k * 0.42;
-      p.rightArmPivot.rotation.z = -0.06 - k * 0.18;
-      p.rightForePivot.rotation.x = -0.45 - k * 0.35;
+      p.rightArmPivot.rotation.x = -0.56 + k * 0.32;
+      p.rightArmPivot.rotation.z = -0.06 - k * 0.16;
+      p.rightForePivot.rotation.x = -0.82 - k * 0.28;
     } else {
-      p.rightArmPivot.rotation.z = 0.06;
+      p.rightArmPivot.rotation.z = 0.08;
     }
 
     // Mirror checks + music head nod
